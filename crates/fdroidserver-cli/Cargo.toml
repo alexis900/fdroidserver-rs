@@ -1,0 +1,30 @@
+[package]
+name = "fdroidserver-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+
+[[bin]]
+name = "fdroidserver"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+fdroidserver-apk = { path = "../fdroidserver-apk" }
+fdroidserver-index = { path = "../fdroidserver-index" }
+fdroidserver-repo = { path = "../fdroidserver-repo" }
+serde.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3.27.0"

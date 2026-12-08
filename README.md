@@ -14,7 +14,24 @@ contra `fdroidserver` para `index-v2` y `index-v1.json`.
 |---|---|
 | `fdroidserver-index` | Modelo F-Droid `index-v2`, `entry.json`, diffs RFC 7386 y conversión a `index-v1` |
 | `fdroidserver-repo` | Materialización del repositorio, swap atómico, firma de `entry.jar` y verificación |
+| `fdroidserver-apk` | Inspección y verificación de APK con `aapt2`/`apksigner` y sandbox |
 | `fdroidserver-signer` | Proceso firmador aislado por socket Unix |
+| `fdroidserver-cli` | CLI `fdroidserver update`: APKs + metadatos YAML → índices |
+
+## CLI `fdroidserver update`
+
+Genera `index-v2.json`, `index-v1.json` y `entry.json` desde un árbol
+`repo/` + `metadata/`, sin base de datos. Lee `config.yml` si existe.
+
+```sh
+cargo run -p fdroidserver-cli -- update \
+  --repo repo --metadata metadata \
+  --address https://store.example/fdroid/repo
+```
+
+También acepta `--name`, `--description`, `--timestamp`, `--aapt2` y
+`--apksigner`. Si un APK no tiene metadata, el comando falla para no publicar
+metadatos incompletos.
 
 ## Uso como librería
 
@@ -79,8 +96,9 @@ cargo test --workspace
   anteriores a F-Droid 1.16.
 - Firma: `entry.jar` con `apksigner` v1 y verificación con `keytool`.
 - Snapshot: directorio inmutable + swap atómico y health check.
-- No incluye `fdroid build`, metadatos YAML, `install`, `deploy`, mirrors ni la
-  CLI completa de `fdroidserver`.
+- `fdroid update` (índices desde APK + metadatos YAML): implementado sin build.
+- No incluye `fdroid build`, `install`, `deploy`, mirrors ni la CLI completa de
+  `fdroidserver`.
 
 ## Licencia
 

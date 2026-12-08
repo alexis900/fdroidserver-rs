@@ -1,0 +1,95 @@
+use std::process::Command;
+
+fn env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[test]
+fn update_generates_indexes_from_apk_and_metadata() {
+    let (Some(apk), Some(aapt2), Some(apksigner)) = (
+        env("NEOSTORE_TEST_APK"),
+        env("NEOSTORE_AAPT2"),
+        env("NEOSTORE_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: APK or Android build-tools env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let metadata = dir.path().join("metadata");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    let apk_bytes = std::fs::read(&apk).unwrap();
+    let apk_name = "io.alexis900.neolists_33.apk";
+    std::fs::write(repo.join(apk_name), &apk_bytes).unwrap();
+    std::fs::write(
+        metadata.join("io.alexis900.neolists.yml"),
+        "Categories:\n  - Productivity\nLicense: MIT\nSourceCode: https://github.com/alexis900/NeoLists\nName: NeoLists\nSummary: Shared offline lists\nDescription: Neo ecosystem lists app.\n",
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "update",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--address",
+            "https://example.org/fdroid/repo",
+            "--aapt2",
+            &aapt2,
+            "--apksigner",
+            &apksigner,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v2: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("index-v2.json")).unwrap()).unwrap();
+    let v1: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("index-v1.json")).unwrap()).unwrap();
+    let _entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("entry.json")).unwrap()).unwrap();
+
+    assert_eq!(
+        v2["packages"]["io.alexis900.neolists"]["metadata"]["name"]["en-US"],
+        "NeoLists"
+    );
+    assert_eq!(
+        v2["packages"]["io.alexis900.neolists"]["metadata"]["categories"],
+        serde_json::json!(["Productivity"])
+    );
+    let version = v2["packages"]["io.alexis900.neolists"]["versions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(version["manifest"]["versionCode"], 33);
+    assert_eq!(version["file"]["sha256"], sha256_hex(&apk_bytes));
+    assert_eq!(version["file"]["name"], format!("/{apk_name}"));
+
+    let app = &v1["apps"][0];
+    assert_eq!(app["packageName"], "io.alexis900.neolists");
+    assert_eq!(app["suggestedVersionCode"], "33");
+    assert_eq!(
+        v1["packages"]["io.alexis900.neolists"][0]["apkName"],
+        apk_name
+    );
+    assert_eq!(
+        v1["packages"]["io.alexis900.neolists"][0]["hash"],
+        sha256_hex(&apk_bytes)
+    );
+}
