@@ -176,6 +176,31 @@ categories in any locale. `lint` validates metadata YAML (required fields,
 categories, `Builds.versionCode`/`build`), warns about metadata/index mismatches
 and fails on warnings with `--strict`.
 
+### `fdroidserver readmeta`
+
+```sh
+fdroidserver readmeta --metadata metadata
+fdroidserver readmeta io.example.app --metadata metadata --json
+```
+
+Parses every `metadata/*.yml`, requires `Name`, `Summary`, `Description` and
+`License`, and prints the package, name, license and `versionCode`s of its
+`Builds`. `--json` emits the full structured summary (categories, `SourceCode`,
+`Repo`). Invalid YAML, missing fields or unknown `APPID`s exit non-zero.
+
+### `fdroidserver signatures`
+
+```sh
+fdroidserver signatures app.apk --json
+fdroidserver signatures --repo repo --write signature-dir
+```
+
+Parses each APK natively, verifies its v2/v3 signature in Rust and prints the
+package, version, signer SHA-256 and scheme list. With no arguments it scans
+`repo/*.apk`; `--write` stores one JSON file per APK. APKs without a verifiable
+signature make the command exit non-zero. Extracting the certificate DER files
+that `fdroid signatures` writes into `metadata/` is not implemented yet.
+
 ### `fdroidserver signindex`
 
 ```sh
@@ -284,6 +309,8 @@ cargo test --workspace
 | `server` (HTTP + health) | Implemented |
 | `verify` (hashes, files, diffs, entry.jar) | Implemented |
 | `search`, `lint`, `signindex` | Implemented |
+| `readmeta` | Implemented |
+| `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
 | Mirror health checks and multi-mirror deployment | Implemented |

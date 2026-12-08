@@ -18,7 +18,7 @@ use fdroidserver_repo::{
     SourceApplication, SourceCategory, SourceChannel, SourceLocalization, SourcePermission,
     SourceRelease, SourceRepository, build_repository_spec,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Parser)]
 #[command(name = "fdroidserver", about = "F-Droid repository tools in Rust")]
@@ -35,6 +35,11 @@ enum Command {
     Build(BuildArgs),
     /// Sign APKs from unsigned/ with the repository key and place them in repo/.
     Publish(PublishArgs),
+    /// Read every metadata file, validate it and print a summary.
+    #[command(name = "readmeta")]
+    ReadMeta(ReadMetaArgs),
+    /// Extract signer fingerprints and schemes from APKs.
+    Signatures(SignaturesArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -136,6 +141,29 @@ struct PublishArgs {
     /// Exit non-zero when any APK fails to sign or verify.
     #[arg(long)]
     error_on_failed: bool,
+}
+
+#[derive(Debug, Parser)]
+struct ReadMetaArgs {
+    /// Only read these application IDs.
+    appids: Vec<String>,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Parser)]
+struct SignaturesArgs {
+    /// APK files; defaults to every APK in --repo.
+    apks: Vec<PathBuf>,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long)]
+    json: bool,
+    /// Write one JSON signature file per APK to this directory.
+    #[arg(long)]
+    write: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -373,6 +401,8 @@ async fn main() -> Result<()> {
         Command::Update(args) => update(args).await,
         Command::Build(args) => build(args).await,
         Command::Publish(args) => publish(args),
+        Command::ReadMeta(args) => readmeta(args),
+        Command::Signatures(args) => signatures(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -1484,6 +1514,236 @@ fn load_signing_identity(
     )
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     Ok((identity.key_pem(), identity.cert_pem()))
+}
+
+#[derive(Debug, Serialize)]
+struct MetadataSummary {
+    name: String,
+    summary: String,
+    description: String,
+    license: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    builds: Vec<i64>,
+}
+
+fn readmeta(args: ReadMetaArgs) -> Result<()> {
+    if !args.metadata.is_dir() {
+        bail!(
+            "metadata directory {} does not exist",
+            args.metadata.display()
+        );
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&args.metadata)? {
+        let path = entry?.path();
+        if matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("yml" | "yaml")
+        ) {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let wanted: BTreeSet<&str> = args.appids.iter().map(String::as_str).collect();
+    let mut found = BTreeSet::new();
+    let mut summaries = BTreeMap::new();
+    let mut errors = Vec::new();
+    for path in files {
+        let appid = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if !wanted.is_empty() && !wanted.contains(appid.as_str()) {
+            continue;
+        }
+        found.insert(appid.clone());
+        match read_metadata_summary(&path) {
+            Ok(summary) => {
+                summaries.insert(appid, summary);
+            }
+            Err(error) => errors.push(format!("{}: {error:#}", path.display())),
+        }
+    }
+    for appid in &wanted {
+        if !found.contains(*appid) {
+            errors.push(format!("{appid}: metadata file not found"));
+        }
+    }
+    if !errors.is_empty() {
+        for error in &errors {
+            eprintln!("{error}");
+        }
+        bail!("readmeta failed: {} error(s)", errors.len());
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&summaries)?);
+    } else {
+        for (appid, summary) in &summaries {
+            let builds = if summary.builds.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " builds={}",
+                    summary
+                        .builds
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            };
+            println!("{appid}: {} ({}){}", summary.name, summary.license, builds);
+        }
+        println!("read {} metadata file(s)", summaries.len());
+    }
+    Ok(())
+}
+
+fn read_metadata_summary(path: &Path) -> Result<MetadataSummary> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let string = |field: &str| -> Result<String> {
+        value
+            .get(field)
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+            .with_context(|| format!("{}: missing {field}", path.display()))
+    };
+    let categories = value
+        .get("Categories")
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let builds = value
+        .get("Builds")
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|build| build.get("versionCode").and_then(serde_yaml::Value::as_i64))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(MetadataSummary {
+        name: string("Name")?,
+        summary: string("Summary")?,
+        description: string("Description")?,
+        license: string("License")?,
+        categories,
+        source_code: value
+            .get("SourceCode")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned),
+        repo: value
+            .get("Repo")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned),
+        builds,
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct ApkSignature {
+    package: String,
+    #[serde(rename = "versionCode")]
+    version_code: i64,
+    #[serde(rename = "versionName")]
+    version_name: String,
+    #[serde(rename = "signerSha256")]
+    signer_sha256: String,
+    schemes: Vec<String>,
+    #[serde(rename = "multipleSigners")]
+    multiple_signers: bool,
+}
+
+fn signatures(args: SignaturesArgs) -> Result<()> {
+    let mut apks = args.apks.clone();
+    if apks.is_empty() {
+        apks = apk_files(&args.repo)?;
+    }
+    if apks.is_empty() {
+        bail!("no APK supplied and none found in {}", args.repo.display());
+    }
+    if let Some(directory) = &args.write {
+        std::fs::create_dir_all(directory)?;
+    }
+    let mut signatures = Vec::new();
+    let mut failures = Vec::new();
+    for path in apks {
+        let result = (|| -> Result<ApkSignature> {
+            let info = fdroidserver_apk::manifest::parse_apk(&path)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let signature = apksigner_rs::verify_apk_signature(&path)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            Ok(ApkSignature {
+                package: info.package_name,
+                version_code: info.version_code,
+                version_name: info.version_name,
+                signer_sha256: signature.signer_sha256,
+                schemes: signature.schemes,
+                multiple_signers: signature.has_multiple_signers,
+            })
+        })();
+        match result {
+            Ok(signature) => {
+                if let Some(directory) = &args.write {
+                    std::fs::write(
+                        directory.join(format!(
+                            "{}_{}.json",
+                            signature.package, signature.version_code
+                        )),
+                        serde_json::to_vec_pretty(&signature)?,
+                    )?;
+                }
+                if !args.json {
+                    println!(
+                        "{} {} ({}) sha256={} schemes={}{}",
+                        signature.package,
+                        signature.version_name,
+                        signature.version_code,
+                        signature.signer_sha256,
+                        if signature.schemes.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            signature.schemes.join(",")
+                        },
+                        if signature.multiple_signers {
+                            " multiple-signers"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                signatures.push(signature);
+            }
+            Err(error) => {
+                eprintln!("{}: {error:#}", path.display());
+                failures.push(path);
+            }
+        }
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&signatures)?);
+    }
+    if !failures.is_empty() {
+        bail!("{} APK(s) without a verifiable signature", failures.len());
+    }
+    Ok(())
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {
