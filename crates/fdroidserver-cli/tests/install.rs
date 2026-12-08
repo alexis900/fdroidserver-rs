@@ -1,4 +1,7 @@
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::Command;
+use std::sync::mpsc;
 
 fn env(key: &str) -> Option<String> {
     std::env::var(key)
@@ -6,8 +9,74 @@ fn env(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+fn read_request(stream: &mut TcpStream) -> String {
+    let mut length = [0u8; 4];
+    stream.read_exact(&mut length).unwrap();
+    let length = usize::from_str_radix(std::str::from_utf8(&length).unwrap(), 16).unwrap();
+    let mut payload = vec![0u8; length];
+    stream.read_exact(&mut payload).unwrap();
+    String::from_utf8_lossy(&payload).into_owned()
+}
+
+fn read_exact(stream: &mut TcpStream, length: usize) -> Vec<u8> {
+    let mut data = vec![0u8; length];
+    stream.read_exact(&mut data).unwrap();
+    data
+}
+
+fn spawn_mock(version_code: i64) -> (u16, mpsc::Receiver<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = Vec::new();
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let transport = read_request(&mut stream);
+            stream.write_all(b"OKAY").unwrap();
+            let service = read_request(&mut stream);
+            stream.write_all(b"OKAY").unwrap();
+            log.push(format!("{transport} -> {service}"));
+            if service == "sync:" {
+                let kind = read_exact(&mut stream, 4);
+                assert_eq!(kind, b"SEND");
+                let length = u32::from_le_bytes(read_exact(&mut stream, 4).try_into().unwrap());
+                let path = String::from_utf8(read_exact(&mut stream, length as usize)).unwrap();
+                log.push(format!("push {path}"));
+                stream.write_all(b"OKAY").unwrap();
+                loop {
+                    let kind = read_exact(&mut stream, 4);
+                    match kind.as_slice() {
+                        b"DATA" => {
+                            let length =
+                                u32::from_le_bytes(read_exact(&mut stream, 4).try_into().unwrap());
+                            let _ = read_exact(&mut stream, length as usize);
+                        }
+                        b"DONE" => {
+                            let _ = read_exact(&mut stream, 4);
+                            stream.write_all(b"OKAY").unwrap();
+                            break;
+                        }
+                        other => panic!("unexpected sync command {other:?}"),
+                    }
+                }
+            } else if service.starts_with("shell:pm install") {
+                stream.write_all(b"Success\n").unwrap();
+            } else if service.starts_with("shell:rm") {
+                stream.write_all(b"").unwrap();
+            } else if service.starts_with("shell:dumpsys") {
+                stream
+                    .write_all(format!("  versionCode={version_code} minSdk=26\n").as_bytes())
+                    .unwrap();
+            }
+        }
+        sender.send(log).unwrap();
+    });
+    (port, receiver)
+}
+
 #[test]
-fn install_uses_adb_and_checks_installed_version_code() {
+fn install_uses_native_adb_and_checks_version_code() {
     let (Some(apk), Some(aapt2), Some(apksigner)) = (
         env("FDROIDSERVER_TEST_APK"),
         env("FDROIDSERVER_AAPT2"),
@@ -19,96 +88,54 @@ fn install_uses_adb_and_checks_installed_version_code() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let apk_name = "io.alexis900.neolists_33.apk";
-    std::fs::copy(&apk, repo.join(apk_name)).unwrap();
-    let log = dir.path().join("adb.log");
-    let state = dir.path().join("adb.state");
-    let fake_adb = dir.path().join("adb");
-    std::fs::write(
-        &fake_adb,
-        r#"#!/bin/sh
-echo "$@" >> "$ADB_LOG"
-case "$1" in
-  install)
-    apk=""
-    for arg in "$@"; do
-      case "$arg" in
-        *.apk) apk="$arg" ;;
-      esac
-    done
-    base=$(basename "$apk")
-    code=${base##*_}
-    code=${code%.apk}
-    printf '%s' "$code" > "$ADB_STATE"
-    ;;
-  shell)
-    echo "Packages:"
-    echo "  versionCode=$(cat "$ADB_STATE") minSdk=26 targetSdk=34"
-    ;;
-esac
-"#,
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&fake_adb).unwrap().permissions();
-    use std::os::unix::fs::PermissionsExt;
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&fake_adb, permissions).unwrap();
-
+    std::fs::copy(&apk, repo.join("io.alexis900.neolists_33.apk")).unwrap();
+    let (port, log) = spawn_mock(33);
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
             "install",
             "io.alexis900.neolists",
             "--repo",
             repo.to_str().unwrap(),
-            "--adb",
-            fake_adb.to_str().unwrap(),
+            "--adb-server",
+            &format!("127.0.0.1:{port}"),
             "--aapt2",
             &aapt2,
             "--apksigner",
             &apksigner,
         ])
-        .env("ADB_LOG", &log)
-        .env("ADB_STATE", &state)
         .output()
         .unwrap();
     assert!(
         output.status.success(),
-        "stderr: {}",
+        "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("installed io.alexis900.neolists 0.13.0 (33)"),
-        "stdout: {stdout}"
+        String::from_utf8_lossy(&output.stdout)
+            .contains("installed io.alexis900.neolists 0.13.0 (33)"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    assert_eq!(std::fs::read_to_string(&state).unwrap(), "33");
-    let log = std::fs::read_to_string(&log).unwrap();
-    assert!(log.contains(&format!("install -r {}", repo.join(apk_name).display())));
-    assert!(log.contains("shell dumpsys package io.alexis900.neolists"));
+    let log = log.recv().unwrap();
+    assert!(
+        log.iter()
+            .any(|line| line.contains("host:transport-any -> sync:"))
+    );
+    assert!(
+        log.iter()
+            .any(|line| line.contains("push /data/local/tmp/"))
+    );
+    assert!(log.iter().any(|line| line.contains("shell:pm install -r")));
 
-    // A mismatching installed version must fail.
-    let fake_wrong = dir.path().join("adb-wrong");
-    std::fs::write(
-        &fake_wrong,
-        r#"#!/bin/sh
-case "$1" in
-  shell) echo "  versionCode=1 minSdk=26 targetSdk=34" ;;
-esac
-exit 0
-"#,
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&fake_wrong).unwrap().permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&fake_wrong, permissions).unwrap();
+    let (port, _log) = spawn_mock(1);
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
             "install",
             "io.alexis900.neolists",
             "--repo",
             repo.to_str().unwrap(),
-            "--adb",
-            fake_wrong.to_str().unwrap(),
+            "--adb-server",
+            &format!("127.0.0.1:{port}"),
             "--aapt2",
             &aapt2,
             "--apksigner",

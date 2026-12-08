@@ -75,9 +75,10 @@ isolated buildserver is not implemented.
 fdroidserver install io.example.app --repo repo
 ```
 
-Verifies the APK, runs `adb install -r`, then checks the installed `versionCode`
-through `adb shell dumpsys package`. `--all`, `--version-code`, `--device` and
-`--adb` are available.
+Verifies the APK, then uses a native Rust ADB client to push and install it and
+checks the installed `versionCode` through `dumpsys package`. `--all`,
+`--version-code`, `--device` and `--adb-server` (default `127.0.0.1:5037`) are
+available. No `adb` binary is required.
 
 ### `fdroidserver deploy`
 
@@ -177,6 +178,7 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_HSM_PIN` | signer, signindex | user PIN |
 | `FDROIDSERVER_HSM_KEY` | signer, signindex | private key label |
 | `FDROIDSERVER_HSM_CERT` | signer, signindex | certificate PEM |
+| `FDROIDSERVER_ADB_SERVER` | install | ADB server address |
 | `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
 | `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
 | `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
@@ -243,7 +245,8 @@ cargo test --workspace
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
-| Rust-native adb | Pending |
+| Rust-native adb client | Implemented |
+
 | External tools (`git`, `rsync`, Android SDK) | Explicitly out of scope for the Rust runtime |
 
 ## License

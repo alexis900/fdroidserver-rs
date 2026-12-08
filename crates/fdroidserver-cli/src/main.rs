@@ -144,8 +144,13 @@ struct InstallArgs {
     /// adb serial (`adb devices`).
     #[arg(long)]
     device: Option<String>,
-    #[arg(long, env = "ADB", default_value = "adb")]
-    adb: PathBuf,
+    /// ADB server address.
+    #[arg(
+        long,
+        env = "FDROIDSERVER_ADB_SERVER",
+        default_value = "127.0.0.1:5037"
+    )]
+    adb_server: String,
     #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
     #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
@@ -905,32 +910,11 @@ async fn install(args: InstallArgs) -> Result<()> {
             best.into_values().collect()
         };
 
+    let adb = fdroidserver_adb::AdbClient::new(args.adb_server.clone(), args.device.clone());
     for (path, report) in selected {
-        let mut command = std::process::Command::new(&args.adb);
-        if let Some(device) = &args.device {
-            command.arg("-s").arg(device);
-        }
-        let status = command
-            .arg("install")
-            .arg("-r")
-            .arg(&path)
-            .status()
-            .with_context(|| format!("running {}", args.adb.display()))?;
-        if !status.success() {
-            bail!("adb install failed for {}", path.display());
-        }
-        let mut query = std::process::Command::new(&args.adb);
-        if let Some(device) = &args.device {
-            query.arg("-s").arg(device);
-        }
-        let output = query
-            .args(["shell", "dumpsys", "package", &report.package_name])
-            .output()
-            .with_context(|| format!("running {}", args.adb.display()))?;
-        if !output.status.success() {
-            bail!("adb dumpsys failed for {}", report.package_name);
-        }
-        let installed = String::from_utf8_lossy(&output.stdout);
+        adb.install(&path)
+            .with_context(|| format!("installing {}", path.display()))?;
+        let installed = adb.dumpsys(&report.package_name)?;
         let code = installed
             .split_whitespace()
             .find_map(|token| token.strip_prefix("versionCode="))

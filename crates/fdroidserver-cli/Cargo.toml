@@ -15,6 +15,7 @@ anyhow.workspace = true
 apksigner-rs = { git = "https://github.com/alexis900/apksigner-rs", branch = "main" }
 axum.workspace = true
 clap.workspace = true
+fdroidserver-adb = { path = "../fdroidserver-adb" }
 fdroidserver-apk = { path = "../fdroidserver-apk" }
 fdroidserver-index = { path = "../fdroidserver-index" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
