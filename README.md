@@ -113,6 +113,20 @@ fdroidserver verify --repo repo
 - Comprueba que `entry.jar` contiene exactamente el `entry.json` servido.
 - Falla con un mensaje concreto si falta un fichero o no coincide.
 
+## CLI `fdroidserver search` y `lint`
+
+```sh
+fdroidserver search NeoLists --repo repo
+fdroidserver search lists --repo repo --json --limit 5
+fdroidserver lint --metadata metadata --repo repo --strict
+```
+
+`search` consulta `index-v2.json` por package, nombre, resumen, descripción y
+categorías, en cualquier locale. `lint` valida YAML de metadatos (campos
+obligatorios, categorías, `Builds.versionCode`/`build`), avisa de metadatos sin
+paquete en el índice o paquetes sin metadata y falla con `--strict` si hay
+warnings.
+
 ## Uso como librería
 
 ```rust
@@ -185,8 +199,8 @@ cargo test --workspace
   implementado.
 - `fdroid server` con health check, estáticos y cabeceras de caché: implementado.
 - `fdroid verify` de hashes, ficheros, diffs y `entry.jar`: implementado.
-- No incluye mirrors, `search`, `lint`, `signindex` ni la CLI completa de
-  `fdroidserver`.
+- `fdroid search` y `fdroid lint` con tests de integración: implementados.
+- No incluye mirrors, `signindex` ni la CLI completa de `fdroidserver`.
 
 ## Licencia
 

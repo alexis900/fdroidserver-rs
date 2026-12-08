@@ -39,6 +39,10 @@ enum Command {
     Server(ServerArgs),
     /// Verify index hashes, files, diffs and entry.jar contents.
     Verify(VerifyArgs),
+    /// Search packages in index-v2.json.
+    Search(SearchArgs),
+    /// Lint metadata YAML files and their relation to the index.
+    Lint(LintArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -169,6 +173,27 @@ struct VerifyArgs {
     repo: PathBuf,
 }
 
+#[derive(Debug, Parser)]
+struct SearchArgs {
+    query: String,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long)]
+    json: bool,
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+}
+
+#[derive(Debug, Parser)]
+struct LintArgs {
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long)]
+    strict: bool,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Config {
     repo_url: Option<String>,
@@ -236,7 +261,188 @@ async fn main() -> Result<()> {
         Command::Deploy(args) => deploy(args),
         Command::Server(args) => serve(args).await,
         Command::Verify(args) => verify(args),
+        Command::Search(args) => search(args),
+        Command::Lint(args) => lint(args),
     }
+}
+
+fn search(args: SearchArgs) -> Result<()> {
+    let index: fdroidserver_index::IndexV2 = serde_json::from_slice(
+        &std::fs::read(args.repo.join("index-v2.json")).context("reading index-v2.json")?,
+    )
+    .context("parsing index-v2.json")?;
+    let needle = args.query.to_lowercase();
+    let mut results = Vec::new();
+    for (package_name, package) in &index.packages {
+        let mut haystack = package_name.clone();
+        for map in [
+            &package.metadata.name,
+            &package.metadata.summary,
+            &package.metadata.description,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            haystack.push(' ');
+            haystack.push_str(&map.values().cloned().collect::<Vec<_>>().join(" "));
+        }
+        haystack.push(' ');
+        haystack.push_str(&package.metadata.categories.join(" "));
+        if !haystack.to_lowercase().contains(&needle) {
+            continue;
+        }
+        let version = package
+            .versions
+            .values()
+            .max_by_key(|version| version.manifest.version_code);
+        let name = package
+            .metadata
+            .name
+            .as_ref()
+            .and_then(|map| map.get("en-US").or_else(|| map.values().next()))
+            .cloned()
+            .unwrap_or_else(|| package_name.clone());
+        let summary = package
+            .metadata
+            .summary
+            .as_ref()
+            .and_then(|map| map.get("en-US").or_else(|| map.values().next()))
+            .cloned()
+            .unwrap_or_default();
+        results.push(serde_json::json!({
+            "package": package_name,
+            "name": name,
+            "summary": summary,
+            "version_code": version.map(|value| value.manifest.version_code),
+            "version_name": version.map(|value| value.manifest.version_name.clone()),
+        }));
+        if results.len() >= args.limit {
+            break;
+        }
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&results)?);
+    } else if results.is_empty() {
+        println!("no results for {:?}", args.query);
+    } else {
+        for item in &results {
+            println!(
+                "{} {} ({}) - {}: {}",
+                item["package"].as_str().unwrap_or_default(),
+                item["version_name"].as_str().unwrap_or_default(),
+                item["version_code"].as_i64().unwrap_or_default(),
+                item["name"].as_str().unwrap_or_default(),
+                item["summary"].as_str().unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn lint(args: LintArgs) -> Result<()> {
+    let mut errors = 0usize;
+    let mut warnings = 0usize;
+    let mut metadata_packages = BTreeSet::new();
+    if !args.metadata.is_dir() {
+        bail!(
+            "metadata directory {} does not exist",
+            args.metadata.display()
+        );
+    }
+    for entry in std::fs::read_dir(&args.metadata)? {
+        let path = entry?.path();
+        if !matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("yml" | "yaml")
+        ) {
+            continue;
+        }
+        let package = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        metadata_packages.insert(package.clone());
+        let value: serde_yaml::Value = match serde_yaml::from_str(
+            &std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                println!("error: {}: invalid YAML: {error}", path.display());
+                errors += 1;
+                continue;
+            }
+        };
+        for field in ["Name", "Summary", "Description", "License"] {
+            if value
+                .get(field)
+                .and_then(serde_yaml::Value::as_str)
+                .is_none_or(|text| text.trim().is_empty())
+            {
+                println!("error: {}: missing {field}", path.display());
+                errors += 1;
+            }
+        }
+        if value
+            .get("Categories")
+            .and_then(serde_yaml::Value::as_sequence)
+            .is_none_or(Vec::is_empty)
+        {
+            println!("warning: {}: no Categories", path.display());
+            warnings += 1;
+        }
+        if value.get("SourceCode").is_none() && value.get("Repo").is_none() {
+            println!("warning: {}: no SourceCode or Repo", path.display());
+            warnings += 1;
+        }
+        if let Some(builds) = value.get("Builds").and_then(serde_yaml::Value::as_sequence) {
+            for (index, build) in builds.iter().enumerate() {
+                let code = build.get("versionCode").and_then(serde_yaml::Value::as_i64);
+                if code.is_none_or(|code| code <= 0) {
+                    println!(
+                        "error: {}: Builds[{index}].versionCode must be positive",
+                        path.display()
+                    );
+                    errors += 1;
+                }
+                if build
+                    .get("build")
+                    .and_then(serde_yaml::Value::as_str)
+                    .is_none_or(|script| script.trim().is_empty())
+                {
+                    println!("error: {}: Builds[{index}].build is empty", path.display());
+                    errors += 1;
+                }
+            }
+        }
+    }
+    let index_path = args.repo.join("index-v2.json");
+    if let Ok(bytes) = std::fs::read(&index_path) {
+        let index: fdroidserver_index::IndexV2 =
+            serde_json::from_slice(&bytes).context("parsing index-v2.json")?;
+        for package in index.packages.keys() {
+            if !metadata_packages.contains(package) {
+                println!("warning: index has {package} without metadata file");
+                warnings += 1;
+            }
+        }
+        for package in &metadata_packages {
+            if !index.packages.contains_key(package) {
+                println!("warning: metadata {package} has no package in the index");
+                warnings += 1;
+            }
+        }
+    }
+    if errors > 0 || (args.strict && warnings > 0) {
+        bail!("lint failed: {errors} errors, {warnings} warnings");
+    }
+    println!(
+        "lint OK: {} metadata files, {} warnings",
+        metadata_packages.len(),
+        warnings
+    );
+    Ok(())
 }
 
 fn verify(args: VerifyArgs) -> Result<()> {

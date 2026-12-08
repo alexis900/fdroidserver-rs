@@ -1,0 +1,59 @@
+use std::process::Command;
+
+fn run(metadata: &std::path::Path, repo: &std::path::Path, strict: bool) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command.args([
+        "lint",
+        "--metadata",
+        metadata.to_str().unwrap(),
+        "--repo",
+        repo.to_str().unwrap(),
+    ]);
+    if strict {
+        command.arg("--strict");
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn lint_accepts_valid_metadata_and_rejects_missing_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let metadata = dir.path().join("metadata");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(
+        metadata.join("io.example.good.yml"),
+        "Name: Good\nSummary: Good app\nDescription: Good description\nLicense: MIT\nSourceCode: https://example.org\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    let output = run(&metadata, &repo, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("lint OK: 1 metadata files"));
+
+    std::fs::write(
+        metadata.join("io.example.bad.yml"),
+        "Name: Bad\nSummary: Bad app\nDescription: Bad description\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    let output = run(&metadata, &repo, false);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("missing License"), "{stdout}");
+
+    std::fs::remove_file(metadata.join("io.example.bad.yml")).unwrap();
+    std::fs::write(
+        metadata.join("io.example.warn.yml"),
+        "Name: Warn\nSummary: Warn app\nDescription: Warn description\nLicense: MIT\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    let output = run(&metadata, &repo, false);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no SourceCode or Repo"));
+    let output = run(&metadata, &repo, true);
+    assert!(!output.status.success());
+}
