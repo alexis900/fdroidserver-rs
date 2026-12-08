@@ -30,6 +30,30 @@ cargo install --path crates/fdroidserver-cli
 
 ## Commands
 
+### `fdroidserver init`
+
+```sh
+mkdir my-repo && cd my-repo
+fdroidserver init --distinguished-name "CN=My Repo, OU=F-Droid"
+```
+
+Creates a ready-to-use repository layout:
+
+```text
+config.yml          # repo_url, repo_name, repo_description
+repo/               # APKs and published indexes
+metadata/           # per-package YAML
+keystore.pem        # RSA-2048 PKCS#8 private key, mode 0600
+keystore.cert.pem   # self-signed certificate, valid for 10 years
+.gitignore          # excludes keys, repo/, build/ and unsigned/
+```
+
+`config.yml` is written with mode `0600`. The generated key pair is accepted by
+`signapk`, `signindex` and `publish` (`--key`/`--cert` or
+`FDROIDSERVER_REPO_KEY`/`FDROIDSERVER_REPO_CERT`). `init` refuses to overwrite
+an existing `config.yml` or key pair unless `--force` is passed. `--repo-url`,
+`--repo-name`, `--repo-description`, `--key` and `--cert` customise the output.
+
 ### `fdroidserver update`
 
 Reads APKs from `repo/` and metadata YAML from `metadata/`, then writes
@@ -320,6 +344,7 @@ cargo test --workspace
 
 | Capability | Status |
 |---|---|
+| `init` (config, layout and signing key pair) | Implemented |
 | `update` (APK + metadata YAML) | Implemented |
 | `build` (local recipes, `Repo`, `srclibs`, shell steps) | Implemented |
 | `publish` (sign `unsigned/` into `repo/`) | Implemented |

@@ -21,6 +21,9 @@ fdroidserver-build = { path = "../fdroidserver-build" }
 fdroidserver-index = { path = "../fdroidserver-index" }
 fdroidserver-mirror = { path = "../fdroidserver-mirror" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
+rand.workspace = true
+rcgen.workspace = true
+rsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
