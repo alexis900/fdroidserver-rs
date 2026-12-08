@@ -244,6 +244,8 @@ struct SignApkArgs {
     cert: PathBuf,
     #[arg(long, default_value_t = 26)]
     min_sdk: u32,
+    #[arg(long, default_value = "fdroidserver-rs")]
+    key_alias: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -323,13 +325,14 @@ async fn main() -> Result<()> {
 }
 
 fn signapk(args: SignApkArgs) -> Result<()> {
-    apksigner_rs::sign::sign_apk_v2_v3(
+    apksigner_rs::sign::sign_apk_v1_v2_v3(
         &args.input,
         &args.output,
         &std::fs::read_to_string(&args.key)
             .with_context(|| format!("reading {}", args.key.display()))?,
         &std::fs::read_to_string(&args.cert)
             .with_context(|| format!("reading {}", args.cert.display()))?,
+        &args.key_alias,
         args.min_sdk,
     )
     .context("signing APK in Rust")?;

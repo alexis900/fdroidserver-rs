@@ -146,16 +146,16 @@ PKCS#12 + `apksigner` path.
 
 ### `fdroidserver signapk`
 
-Signs an APK with APK Signature Scheme v2/v3 in Rust:
+Signs an APK with JAR v1 and APK Signature Scheme v2/v3 in Rust:
 
 ```sh
 fdroidserver signapk --input unsigned.apk --output signed.apk \
   --key key.pem --cert cert.pem --min-sdk 26
 ```
 
-It strips inherited v1 signature files, rebuilds the ZIP, inserts the APK
-Signing Block and computes the content digest in Rust. v1 signing of APKs is
-still pending.
+It rebuilds the ZIP with `META-INF/MANIFEST.MF`, `.SF` and `.RSA` signatures for
+all entries, then inserts the v2/v3 APK Signing Block and computes the content
+digest in Rust.
 
 ## Environment variables
 
@@ -230,7 +230,8 @@ cargo test --workspace
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
 | APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
-| APK v1 signing / ECDSA / PKCS#12 in Rust | Pending |
+| APK v1 signing in Rust | Implemented via `apksigner-rs` |
+| ECDSA and PKCS#12/HSM in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); APK verification already native |
