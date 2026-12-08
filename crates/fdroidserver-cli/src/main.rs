@@ -225,6 +225,16 @@ struct SignIndexArgs {
     /// PEM certificate matching --key.
     #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
     cert: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_HSM_MODULE")]
+    hsm_module: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_HSM_TOKEN")]
+    hsm_token: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_PIN")]
+    hsm_pin: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_KEY")]
+    hsm_key: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_CERT")]
+    hsm_cert: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -348,6 +358,40 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
         bail!("entry.json does not match index-v2.json");
     }
     let jar = args.repo.join("entry.jar");
+    if let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
+        &args.hsm_module,
+        &args.hsm_token,
+        &args.hsm_pin,
+        &args.hsm_key,
+        &args.hsm_cert,
+    ) {
+        let cert_pem =
+            std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
+        let signer = apksigner_rs::hsm::HsmSigner::open(
+            module.to_str().unwrap_or_default(),
+            token,
+            pin,
+            key_label,
+            &cert_pem,
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        apksigner_rs::jar::sign_jar_v1_with_key(
+            "entry.json",
+            &entry_bytes,
+            &signer,
+            &args.key_alias,
+            &jar,
+        )
+        .context("signing entry.jar with HSM")?;
+        let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        std::fs::write(
+            args.repo.join("fingerprint.txt"),
+            format!("{fingerprint}\n"),
+        )?;
+        println!("signed {} fingerprint={fingerprint}", jar.display());
+        return Ok(());
+    }
     let (key_pem, cert_pem, fingerprint) = if let (Some(key), Some(cert)) = (&args.key, &args.cert)
     {
         let key_pem =

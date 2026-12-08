@@ -140,8 +140,10 @@ Creates and signs `entry.jar` from the existing `entry.json`, verifies the JAR
 contents, writes `fingerprint.txt` and prints the SHA-256 certificate
 fingerprint. Options: `--key-alias`, `--apksigner`, `--keytool`.
 
-The JAR is signed in Rust by `apksigner-rs`. It accepts `--key`/`--cert` PEM
-or a PKCS#12 `--keystore` + `--storepass`; no Java tooling is used.
+The JAR is signed in Rust by `apksigner-rs`. It accepts `--key`/`--cert` PEM,
+a PKCS#12 `--keystore` + `--storepass`, or a PKCS#11 HSM through
+`--hsm-module`, `--hsm-token`, `--hsm-pin`, `--hsm-key` and `--hsm-cert`.
+No Java tooling is used.
 
 ### `fdroidserver signapk`
 
@@ -170,6 +172,11 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex | key alias |
 | `FDROIDSERVER_REPO_KEY` | signer, signindex | PKCS#8 PEM private key (Rust signing) |
 | `FDROIDSERVER_REPO_CERT` | signer, signindex | PEM certificate (Rust signing) |
+| `FDROIDSERVER_HSM_MODULE` | signer, signindex | PKCS#11 module (.so) |
+| `FDROIDSERVER_HSM_TOKEN` | signer, signindex | token label |
+| `FDROIDSERVER_HSM_PIN` | signer, signindex | user PIN |
+| `FDROIDSERVER_HSM_KEY` | signer, signindex | private key label |
+| `FDROIDSERVER_HSM_CERT` | signer, signindex | certificate PEM |
 | `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
 | `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
 | `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
@@ -232,7 +239,7 @@ cargo test --workspace
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
-| HSM in Rust | Pending |
+| HSM/PKCS#11 signing in Rust | Implemented and tested with SoftHSM |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
