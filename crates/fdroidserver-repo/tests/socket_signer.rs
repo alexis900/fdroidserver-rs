@@ -51,6 +51,7 @@ fn publication_signs_through_the_unix_socket() {
         description: "Socket signer test".to_owned(),
         address: "https://store.example/fdroid/repo".to_owned(),
         web_base_url: None,
+        mirrors: Vec::new(),
         timestamp: 1_790_000_000_000,
         categories: vec![SourceCategory {
             key: "Productivity".to_owned(),

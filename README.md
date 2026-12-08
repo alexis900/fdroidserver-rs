@@ -37,9 +37,13 @@ fdroidserver update --repo repo --metadata metadata \
   --address https://store.example/fdroid/repo
 ```
 
-It also accepts `--name`, `--description`, `--timestamp`, `--aapt2` and
-`--apksigner`. `config.yml` (`repo_url`, `repo_name`, `repo_description`) is read
-when present. An APK without metadata aborts the command.
+It also accepts `--name`, `--description`, `--timestamp`, `--mirror`,
+`--aapt2` and `--apksigner`. `config.yml` (`repo_url`, `repo_name`,
+`repo_description`, `mirrors`) is read when present. An APK without metadata
+aborts the command.
+
+`--mirror` (repeatable) writes `repo.mirrors` in `index-v2` and the URL list in
+`index-v1` (excluding the primary address).
 
 ### `fdroidserver build`
 
@@ -202,6 +206,8 @@ cargo test --workspace
 | `verify` (hashes, files, diffs, entry.jar) | Implemented |
 | `search`, `lint`, `signindex` | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
+| Mirror URLs in both indexes | Implemented |
+| Mirror health checks and multi-mirror deployment | Pending |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |

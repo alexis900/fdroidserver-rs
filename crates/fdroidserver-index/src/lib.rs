@@ -34,11 +34,23 @@ pub struct RepoV2 {
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<MirrorV2>,
     pub timestamp: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub categories: BTreeMap<String, CategoryV2>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub release_channels: BTreeMap<String, ReleaseChannelV2>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorV2 {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_code: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_primary: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -248,6 +260,7 @@ pub struct RepositorySpec {
     pub address: String,
     pub web_base_url: Option<String>,
     pub timestamp: i64,
+    pub mirrors: Vec<MirrorV2>,
     pub categories: BTreeMap<String, CategoryV2>,
     pub release_channels: BTreeMap<String, ReleaseChannelV2>,
     pub packages: Vec<PackageSpec>,
@@ -362,6 +375,7 @@ pub fn build_index(spec: RepositorySpec) -> Result<IndexV2, IndexError> {
             icon: spec.icon,
             address: spec.address,
             web_base_url: spec.web_base_url,
+            mirrors: spec.mirrors,
             timestamp: spec.timestamp,
             categories: spec.categories,
             release_channels: spec.release_channels,
@@ -639,6 +653,7 @@ mod tests {
             address: "https://example.org/fdroid/repo".to_owned(),
             web_base_url: Some("https://example.org".to_owned()),
             timestamp: 1_790_000_000_000,
+            mirrors: vec![],
             categories: BTreeMap::from([(
                 "Productivity".to_owned(),
                 CategoryV2 {
@@ -678,6 +693,32 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn mirrors_are_in_v2_and_plain_urls_in_v1() {
+        let mut spec = spec();
+        spec.mirrors = vec![
+            MirrorV2 {
+                url: "https://example.org/fdroid/repo".to_owned(),
+                country_code: None,
+                is_primary: true,
+            },
+            MirrorV2 {
+                url: "https://mirror.example/fdroid/repo".to_owned(),
+                country_code: Some("DE".to_owned()),
+                is_primary: false,
+            },
+        ];
+        let index = build_index(spec).unwrap();
+        let v2 = serde_json::to_value(&index).unwrap();
+        assert_eq!(v2["repo"]["mirrors"][0]["isPrimary"], true);
+        assert_eq!(v2["repo"]["mirrors"][1]["countryCode"], "DE");
+        let v1 = serde_json::to_value(index.to_v1()).unwrap();
+        assert_eq!(
+            v1["repo"]["mirrors"],
+            json!(["https://mirror.example/fdroid/repo"])
+        );
     }
 
     #[test]
@@ -817,6 +858,8 @@ pub struct RepoV1 {
     pub icon: Option<String>,
     pub address: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -983,6 +1026,13 @@ impl IndexV2 {
                 icon: None,
                 address: self.repo.address.clone(),
                 description,
+                mirrors: self
+                    .repo
+                    .mirrors
+                    .iter()
+                    .filter(|mirror| mirror.url != self.repo.address)
+                    .map(|mirror| mirror.url.clone())
+                    .collect(),
             },
             requests: RequestsV1::default(),
             apps,

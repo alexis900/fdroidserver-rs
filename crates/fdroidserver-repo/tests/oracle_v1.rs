@@ -69,6 +69,7 @@ fn index_v1_matches_fdroidserver() {
         description: "Descripción".to_owned(),
         address,
         web_base_url: None,
+        mirrors: Vec::new(),
         timestamp: 1_790_000_000_000,
         categories: vec![SourceCategory {
             key: "Productivity".to_owned(),

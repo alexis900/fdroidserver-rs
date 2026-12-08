@@ -44,6 +44,8 @@ fn update_generates_indexes_from_apk_and_metadata() {
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
+            "--mirror",
+            "https://mirror.example/fdroid/repo",
             "--aapt2",
             &aapt2,
             "--apksigner",
@@ -80,6 +82,10 @@ fn update_generates_indexes_from_apk_and_metadata() {
     assert_eq!(version["manifest"]["versionCode"], 33);
     assert_eq!(version["file"]["sha256"], sha256_hex(&apk_bytes));
     assert_eq!(version["file"]["name"], format!("/{apk_name}"));
+    assert_eq!(
+        v2["repo"]["mirrors"][0]["url"],
+        "https://mirror.example/fdroid/repo"
+    );
 
     let app = &v1["apps"][0];
     assert_eq!(app["packageName"], "io.alexis900.neolists");
@@ -91,5 +97,9 @@ fn update_generates_indexes_from_apk_and_metadata() {
     assert_eq!(
         v1["packages"]["io.alexis900.neolists"][0]["hash"],
         sha256_hex(&apk_bytes)
+    );
+    assert_eq!(
+        v1["repo"]["mirrors"],
+        serde_json::json!(["https://mirror.example/fdroid/repo"])
     );
 }

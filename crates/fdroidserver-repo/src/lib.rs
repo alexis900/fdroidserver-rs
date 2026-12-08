@@ -14,10 +14,10 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fdroidserver_index::{
-    CategoryV2, FileEntry, LocalizedText, ManifestV2, MetadataV2, PermissionV2, ReleaseChannelV2,
-    RepositorySpec, STABLE_CHANNEL, Screenshots, SignerV2, UsesSdkV2, VersionSpec, build_index,
-    diff, entry_for, entry_with_diff, serialize_entry, serialize_index, serialize_index_v1,
-    validate,
+    CategoryV2, FileEntry, LocalizedText, ManifestV2, MetadataV2, MirrorV2, PermissionV2,
+    ReleaseChannelV2, RepositorySpec, STABLE_CHANNEL, Screenshots, SignerV2, UsesSdkV2,
+    VersionSpec, build_index, diff, entry_for, entry_with_diff, serialize_entry, serialize_index,
+    serialize_index_v1, validate,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -52,6 +52,7 @@ pub struct SourceRepository {
     pub description: String,
     pub address: String,
     pub web_base_url: Option<String>,
+    pub mirrors: Vec<MirrorV2>,
     pub timestamp: i64,
     pub categories: Vec<SourceCategory>,
     pub channels: Vec<SourceChannel>,
@@ -367,6 +368,7 @@ pub fn build_repository_spec(source: &SourceRepository) -> Result<RepositorySpec
         address: source.address.clone(),
         web_base_url: source.web_base_url.clone(),
         timestamp: source.timestamp,
+        mirrors: source.mirrors.clone(),
         categories,
         release_channels: channels,
         packages,
@@ -822,6 +824,7 @@ mod tests {
             description: "Test repo".to_owned(),
             address: "https://store.example/fdroid/repo".to_owned(),
             web_base_url: None,
+            mirrors: Vec::new(),
             timestamp: 1_790_000_000_000,
             categories: vec![SourceCategory {
                 key: "Productivity".to_owned(),

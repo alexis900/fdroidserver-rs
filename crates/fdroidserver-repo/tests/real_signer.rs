@@ -39,6 +39,7 @@ fn signs_entry_jar_with_apksigner_and_verifies_with_keytool() {
         description: "Signer test".to_owned(),
         address: "https://store.example/fdroid/repo".to_owned(),
         web_base_url: None,
+        mirrors: Vec::new(),
         timestamp: 1_790_000_000_000,
         categories: vec![SourceCategory {
             key: "Productivity".to_owned(),

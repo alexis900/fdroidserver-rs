@@ -11,7 +11,9 @@ use anyhow::{Context, Result, bail};
 use axum::response::IntoResponse;
 use clap::{Parser, Subcommand};
 use fdroidserver_apk::{ApkReport, ApkVerifier, CommandApkVerifier};
-use fdroidserver_index::{entry_for, serialize_entry, serialize_index, serialize_index_v1};
+use fdroidserver_index::{
+    MirrorV2, entry_for, serialize_entry, serialize_index, serialize_index_v1,
+};
 use fdroidserver_repo::{
     CommandJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
     SourcePermission, SourceRelease, SourceRepository, build_repository_spec, keytool_fingerprint,
@@ -64,6 +66,9 @@ struct UpdateArgs {
     description: Option<String>,
     #[arg(long)]
     timestamp: Option<i64>,
+    /// Additional mirror URL (repeatable).
+    #[arg(long = "mirror")]
+    mirrors: Vec<String>,
     #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
     #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
@@ -224,6 +229,8 @@ struct Config {
     repo_name: Option<String>,
     repo_description: Option<String>,
     deploy_destination: Option<String>,
+    #[serde(default)]
+    mirrors: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1187,6 +1194,16 @@ async fn update(args: UpdateArgs) -> Result<()> {
         description,
         address,
         web_base_url: None,
+        mirrors: config
+            .mirrors
+            .into_iter()
+            .chain(args.mirrors)
+            .map(|url| MirrorV2 {
+                url,
+                country_code: None,
+                is_primary: false,
+            })
+            .collect(),
         timestamp,
         categories: categories
             .into_iter()
