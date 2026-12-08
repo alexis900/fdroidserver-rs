@@ -17,6 +17,7 @@ axum.workspace = true
 clap.workspace = true
 fdroidserver-adb = { path = "../fdroidserver-adb" }
 fdroidserver-apk = { path = "../fdroidserver-apk" }
+fdroidserver-build = { path = "../fdroidserver-build" }
 fdroidserver-index = { path = "../fdroidserver-index" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
 serde.workspace = true

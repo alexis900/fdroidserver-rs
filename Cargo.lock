@@ -652,6 +652,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdroidserver-build"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "fdroidserver-cli"
 version = "0.1.0"
 dependencies = [
@@ -661,6 +669,7 @@ dependencies = [
  "clap",
  "fdroidserver-adb",
  "fdroidserver-apk",
+ "fdroidserver-build",
  "fdroidserver-index",
  "fdroidserver-repo",
  "serde",

@@ -97,6 +97,12 @@ struct BuildArgs {
     aapt2: PathBuf,
     #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
     apksigner: PathBuf,
+    /// Disable the isolated build sandbox (requires user namespaces for the default).
+    #[arg(long)]
+    no_sandbox: bool,
+    /// bubblewrap binary used by the build sandbox.
+    #[arg(long, env = "FDROIDSERVER_BWRAP")]
+    bwrap: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1046,6 +1052,23 @@ async fn build(args: BuildArgs) -> Result<()> {
         env.insert(format!("SRCLIB_{name}"), dir.display().to_string());
     }
 
+    let mut sandbox = fdroidserver_build::BuildSandbox::from_env();
+    if let Some(bwrap) = &args.bwrap {
+        sandbox = sandbox.with_bwrap(bwrap);
+    }
+    if args.no_sandbox {
+        sandbox = sandbox.disabled();
+    }
+    sandbox.allow_rw(&source);
+    sandbox.allow_rw(&args.build_dir);
+    for tool in [
+        &sdk,
+        &absolute_tool(&args.aapt2),
+        &absolute_tool(&args.apksigner),
+    ] {
+        sandbox.allow_ro(tool);
+    }
+
     let workdir = match &recipe.subdir {
         Some(subdir) => source.join(subdir),
         None => source.clone(),
@@ -1056,7 +1079,7 @@ async fn build(args: BuildArgs) -> Result<()> {
         Some(recipe.build.as_str()),
     ] {
         let Some(script) = step else { continue };
-        run_script(script, &workdir, &env)?;
+        run_script(script, &workdir, &env, &sandbox)?;
     }
 
     let output = match &recipe.output {
@@ -1133,9 +1156,21 @@ fn absolute_tool(tool: &Path) -> String {
         .to_string()
 }
 
-fn run_script(script: &str, workdir: &Path, env: &BTreeMap<String, String>) -> Result<()> {
-    let script = format!("set -eu\n{script}");
-    run_command("sh", &["-c", &script], workdir, env)
+fn run_script(
+    script: &str,
+    workdir: &Path,
+    env: &BTreeMap<String, String>,
+    sandbox: &fdroidserver_build::BuildSandbox,
+) -> Result<()> {
+    let output = sandbox
+        .run_script(script, workdir, env)
+        .with_context(|| format!("running build step in {}", workdir.display()))?;
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        bail!("build step failed with {}", output.status);
+    }
+    Ok(())
 }
 
 fn run_command(

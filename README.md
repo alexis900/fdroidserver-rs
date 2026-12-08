@@ -16,6 +16,7 @@ and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 | `fdroidserver-index` | F-Droid `index-v2`, `entry.json`, RFC 7386 diffs and `index-v1` conversion |
 | `fdroidserver-repo` | Repository materialization, atomic swap, `entry.jar` signing and verification |
 | `fdroidserver-apk` | Native AndroidManifest/resources parsing, v2/v3 signature verification and a bubblewrap sandbox |
+| `fdroidserver-build` | Isolated build-server boundary: no network, read-only root, masked home and writable source/build directories |
 | [apksigner-rs](https://github.com/alexis900/apksigner-rs) | Native APK Signature Scheme v2/v3 verifier (external Rust crate) |
 | `fdroidserver-signer` | Isolated signing process over a Unix socket |
 | `fdroidserver-cli` | `fdroidserver` command-line tool |
@@ -66,8 +67,24 @@ The recipe sees `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` and
 `$BUILD_DIR`. Steps run with `set -eu`, so a failure aborts the build. The
 resulting APK is verified for package, `versionCode` and `versionName`.
 
-Recipes execute local commands and must be trusted. The fdroidserver-style
-isolated buildserver is not implemented.
+Recipe steps run inside an isolated build-server boundary implemented with
+bubblewrap: a new user/network/PID namespace (`--unshare-all`), no inherited
+environment, a read-only host root, a masked `$HOME`, a private `/tmp`, and
+only the source tree and build directory writable. Toolchains and the Android
+SDK are mounted read-only. `git clone` and `rsync` stay in the supervisor, as
+those tools are explicitly out of scope for the Rust runtime.
+
+The sandbox is enabled by default when `bwrap` is available. Disable it only on
+hosts without user namespaces:
+
+```sh
+FDROIDSERVER_BUILD_SANDBOX=off fdroidserver build io.example.app --source src
+fdroidserver build io.example.app --source src --no-sandbox
+```
+
+Extra read-only or writable paths can be granted with
+`FDROIDSERVER_BUILD_ALLOW` and `FDROIDSERVER_BUILD_ALLOW_RW`
+(colon-separated).
 
 ### `fdroidserver install`
 
@@ -182,7 +199,10 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
 | `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
 | `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
-| `FDROIDSERVER_BWRAP` | apk | bubblewrap path |
+| `FDROIDSERVER_BUILD_SANDBOX` | build | `off` disables the isolated build server |
+| `FDROIDSERVER_BUILD_ALLOW` | build | extra read-only paths (colon-separated) |
+| `FDROIDSERVER_BUILD_ALLOW_RW` | build | extra writable paths (colon-separated) |
+| `FDROIDSERVER_BWRAP` | apk, build | bubblewrap path |
 | `FDROIDSERVER_TEST_*` | tests | fixtures and tool paths |
 
 ## Isolated signer
@@ -225,7 +245,8 @@ cargo test --workspace
 | Capability | Status |
 |---|---|
 | `update` (APK + metadata YAML) | Implemented |
-| `build` (local recipes, `Repo`, `srclibs`, shell steps) | Implemented without isolated buildserver |
+| `build` (local recipes, `Repo`, `srclibs`, shell steps) | Implemented |
+| Isolated buildserver (no network, read-only root, masked home) | Implemented with bubblewrap |
 | `install` (adb) | Implemented |
 | `deploy` (rsync) | Implemented |
 | `server` (HTTP + health) | Implemented |
@@ -244,7 +265,6 @@ cargo test --workspace
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
 | HSM/PKCS#11 signing in Rust | Implemented and tested with SoftHSM |
 | Mirrors, full fdroidserver CLI | Pending |
-| Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
 

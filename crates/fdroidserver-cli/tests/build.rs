@@ -34,6 +34,9 @@ fn build_compiles_a_local_recipe_and_update_indexes_it() {
     let metadata = dir.path().join("metadata");
     let repo = dir.path().join("repo");
     let build = dir.path().join("build");
+    let fake_home = dir.path().join("home");
+    std::fs::create_dir_all(fake_home.join(".ssh")).unwrap();
+    std::fs::write(fake_home.join(".ssh/id_test"), b"secret").unwrap();
     std::fs::create_dir_all(source.join("src/io/example/built")).unwrap();
     std::fs::create_dir_all(&metadata).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
@@ -52,9 +55,40 @@ fn build_compiles_a_local_recipe_and_update_indexes_it() {
         "package io.example.built;\npublic final class Main { private Main() {} }\n",
     )
     .unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            drop(stream);
+        }
+    });
+    let python = ["/usr/bin/python3", "/bin/python3"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap_or("/usr/bin/python3");
+    let network_check: String = format!(
+        r#"
+{python} - <<'PY'
+import socket, sys
+s = socket.socket()
+s.settimeout(2)
+try:
+    s.connect(("127.0.0.1", {port}))
+except OSError:
+    sys.exit(0)
+sys.exit(15)
+PY
+"#
+    )
+    .lines()
+    .map(|line| format!("      {line}"))
+    .collect::<Vec<_>>()
+    .join("\n");
     std::fs::write(
         metadata.join("io.example.built.yml"),
-        r#"Name: Built Example
+        format!(
+            r#"Name: Built Example
 Summary: Built from source
 Description: Built by the Rust recipe.
 License: MIT
@@ -64,6 +98,9 @@ Builds:
   - versionName: "1.0"
     versionCode: 1
     build: |
+      test -z "${{BUILD_LEAK_TOKEN:-}}" || {{ echo leaked > env-leak.txt; exit 12; }}
+      test ! -e "$HOME/.ssh" || {{ echo leaked > home-leak.txt; exit 13; }}
+      {network_check}
       $AAPT2 link -o unsigned.apk -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest AndroidManifest.xml
       mkdir -p classes dex
       javac -source 8 -target 8 -d classes src/io/example/built/Main.java
@@ -72,7 +109,8 @@ Builds:
       $ZIPALIGN -f 4 unsigned.apk aligned.apk
       $APKSIGNER sign --ks test.p12 --ks-pass pass:testpass --key-pass pass:testpass --ks-key-alias test --out app-release.apk aligned.apk
     output: app-release.apk
-"#,
+"#
+        ),
     )
     .unwrap();
     let status = Command::new(&keytool)
@@ -124,6 +162,8 @@ Builds:
             &apksigner,
         ])
         .env("PATH", path)
+        .env("BUILD_LEAK_TOKEN", "leaked")
+        .env("HOME", &fake_home)
         .env(
             "ANDROID_HOME",
             format!("{}/Android/Sdk", std::env::var("HOME").unwrap()),
@@ -132,8 +172,17 @@ Builds:
         .unwrap();
     assert!(
         output.status.success(),
-        "stderr: {}",
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !source.join("env-leak.txt").exists(),
+        "supervisor environment leaked into the build"
+    );
+    assert!(
+        !source.join("home-leak.txt").exists(),
+        "home directory was not masked"
     );
     let apk = repo.join("io.example.built_1.apk");
     let bytes = std::fs::read(&apk).unwrap();
