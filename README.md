@@ -83,6 +83,36 @@ Antes de copiar verifica `index-v2.json`, `index-v1.json`, `entry.json` y que
 `entry.jar` contenga el `entry.json` servido. El destino también puede venir de
 `deploy_destination` en `config.yml`.
 
+## CLI `fdroidserver server`
+
+Sirve el repositorio por HTTP con health check:
+
+```sh
+fdroidserver server --repo repo --bind 127.0.0.1:8080
+```
+
+- `GET /health`: `200 {"status":"ok","packages":N}` o `503` si el índice, el
+  `entry.json` o el `entry.jar` no son válidos.
+- Sirve `index-v2.json`, `index-v1.json`, `entry.jar`, APK, diffs e iconos.
+- `Cache-Control: no-cache` para índices/entry y `immutable` para APK, diffs e
+  iconos.
+- `Content-Type` correcto y `X-Content-Type-Options: nosniff`.
+- Bloquea path traversal fuera del directorio configurado.
+
+## CLI `fdroidserver verify`
+
+Comprueba la integridad del repositorio publicado:
+
+```sh
+fdroidserver verify --repo repo
+```
+
+- Valida `index-v2.json`, `index-v1.json` y `entry.json`.
+- Comprueba que `entry.json` referencia el hash y tamaño reales del índice.
+- Verifica hash y tamaño de cada APK, icono, captura y diff referenciado.
+- Comprueba que `entry.jar` contiene exactamente el `entry.json` servido.
+- Falla con un mensaje concreto si falta un fichero o no coincide.
+
 ## Uso como librería
 
 ```rust
@@ -153,7 +183,10 @@ cargo test --workspace
   implementado.
 - `fdroid deploy` con `rsync`, comprobación de integridad y `--dry-run`:
   implementado.
-- No incluye mirrors ni la CLI completa de `fdroidserver`.
+- `fdroid server` con health check, estáticos y cabeceras de caché: implementado.
+- `fdroid verify` de hashes, ficheros, diffs y `entry.jar`: implementado.
+- No incluye mirrors, `search`, `lint`, `signindex` ni la CLI completa de
+  `fdroidserver`.
 
 ## Licencia
 

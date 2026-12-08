@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use axum::response::IntoResponse;
 use clap::{Parser, Subcommand};
 use fdroidserver_apk::{ApkReport, ApkVerifier, CommandApkVerifier};
 use fdroidserver_index::{entry_for, serialize_entry, serialize_index, serialize_index_v1};
@@ -34,6 +35,10 @@ enum Command {
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
     Deploy(DeployArgs),
+    /// Serve the repository over HTTP with a health endpoint.
+    Server(ServerArgs),
+    /// Verify index hashes, files, diffs and entry.jar contents.
+    Verify(VerifyArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -145,6 +150,25 @@ struct DeployArgs {
     rsync: PathBuf,
 }
 
+#[derive(Debug, Parser)]
+struct ServerArgs {
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long, default_value = "127.0.0.1:8080")]
+    bind: String,
+}
+
+#[derive(Clone)]
+struct ServerState {
+    repo: PathBuf,
+}
+
+#[derive(Debug, Parser)]
+struct VerifyArgs {
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Config {
     repo_url: Option<String>,
@@ -210,7 +234,205 @@ async fn main() -> Result<()> {
         Command::Build(args) => build(args).await,
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args),
+        Command::Server(args) => serve(args).await,
+        Command::Verify(args) => verify(args),
     }
+}
+
+fn verify(args: VerifyArgs) -> Result<()> {
+    let repo = &args.repo;
+    let index_bytes = std::fs::read(repo.join("index-v2.json")).context("reading index-v2.json")?;
+    let index: fdroidserver_index::IndexV2 =
+        serde_json::from_slice(&index_bytes).context("parsing index-v2.json")?;
+    let _v1: fdroidserver_index::IndexV1 = serde_json::from_slice(
+        &std::fs::read(repo.join("index-v1.json")).context("reading index-v1.json")?,
+    )
+    .context("parsing index-v1.json")?;
+    let entry_bytes = std::fs::read(repo.join("entry.json")).context("reading entry.json")?;
+    let entry: fdroidserver_index::Entry =
+        serde_json::from_slice(&entry_bytes).context("parsing entry.json")?;
+    let issues = fdroidserver_index::validate(&index);
+    if !issues.is_empty() {
+        bail!("index validation failed: {issues:?}");
+    }
+    if entry.index.sha256 != sha256_hex(&index_bytes)
+        || entry.index.size != i64::try_from(index_bytes.len()).unwrap_or(i64::MAX)
+    {
+        bail!("entry.json does not match index-v2.json");
+    }
+    let mut files: BTreeMap<String, (String, i64)> = BTreeMap::new();
+    collect_files(&serde_json::to_value(&index)?, &mut files)?;
+    for diff in entry.diffs.values() {
+        files.insert(diff.name.clone(), (diff.sha256.clone(), diff.size));
+    }
+    let mut checked = 0usize;
+    for (name, (sha256, size)) in &files {
+        let path = repo.join(name.trim_start_matches('/'));
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("missing referenced file {name}"))?;
+        if sha256_hex(&bytes) != *sha256 {
+            bail!("hash mismatch for {name}");
+        }
+        if i64::try_from(bytes.len()).unwrap_or(i64::MAX) != *size {
+            bail!("size mismatch for {name}");
+        }
+        checked += 1;
+    }
+    fdroidserver_repo::verify_jar_contents(&repo.join("entry.jar"), &entry_bytes)
+        .context("verifying entry.jar")?;
+    println!(
+        "verify OK: {} packages, {} versions, {} files, {} diffs",
+        index.packages.len(),
+        index
+            .packages
+            .values()
+            .map(|package| package.versions.len())
+            .sum::<usize>(),
+        checked,
+        entry.diffs.len()
+    );
+    Ok(())
+}
+
+fn collect_files(
+    value: &serde_json::Value,
+    files: &mut BTreeMap<String, (String, i64)>,
+) -> Result<()> {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let (Some(name), Some(sha256), Some(size)) = (
+                map.get("name").and_then(serde_json::Value::as_str),
+                map.get("sha256").and_then(serde_json::Value::as_str),
+                map.get("size").and_then(serde_json::Value::as_i64),
+            ) && name.starts_with('/')
+                && sha256.len() == 64
+            {
+                files.insert(name.to_owned(), (sha256.to_owned(), size));
+            }
+            for child in map.values() {
+                collect_files(child, files)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_files(item, files)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn serve(args: ServerArgs) -> Result<()> {
+    let repo = args
+        .repo
+        .canonicalize()
+        .with_context(|| format!("resolving {}", args.repo.display()))?;
+    let state = ServerState { repo };
+    let app = axum::Router::new()
+        .route("/health", axum::routing::get(health))
+        .route("/", axum::routing::get(static_root))
+        .route("/{*path}", axum::routing::get(static_file))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind(&args.bind)
+        .await
+        .with_context(|| format!("binding {}", args.bind))?;
+    println!("serving {} on http://{}", args.repo.display(), args.bind);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .context("serving repository")
+}
+
+async fn health(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+) -> axum::response::Response {
+    match verify_repository(&state.repo) {
+        Ok(()) => {
+            let index = std::fs::read(state.repo.join("index-v2.json")).ok();
+            let packages = index
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice::<fdroidserver_index::IndexV2>(bytes).ok())
+                .map(|index| index.packages.len())
+                .unwrap_or(0);
+            (
+                axum::http::StatusCode::OK,
+                axum::Json(serde_json::json!({"status": "ok", "packages": packages})),
+            )
+                .into_response()
+        }
+        Err(error) => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"status": "invalid", "error": error.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn static_root(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+) -> axum::response::Response {
+    serve_path(&state.repo, "index.html").await
+}
+
+async fn static_file(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> axum::response::Response {
+    serve_path(&state.repo, &path).await
+}
+
+async fn serve_path(repo: &Path, path: &str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let relative = path.trim_start_matches('/');
+    let candidate = repo.join(relative);
+    let Ok(canonical) = candidate.canonicalize() else {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    };
+    if !canonical.starts_with(repo) || !canonical.is_file() {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(bytes) = tokio::fs::read(&canonical).await else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let cache = if relative.ends_with(".apk")
+        || relative.starts_with("diff/")
+        || relative.starts_with("icons/")
+    {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, content_type(&canonical)),
+            (axum::http::header::CACHE_CONTROL, cache.to_owned()),
+            (
+                axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                "nosniff".to_owned(),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+fn content_type(path: &Path) -> String {
+    let value = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("json") => "application/json",
+        Some("apk") => "application/vnd.android.package-archive",
+        Some("jar") => "application/java-archive",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("pem") => "application/x-pem-file",
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    value.to_owned()
 }
 
 fn deploy(args: DeployArgs) -> Result<()> {
