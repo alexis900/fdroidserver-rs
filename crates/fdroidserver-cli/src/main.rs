@@ -58,6 +58,8 @@ enum Command {
     Scanner(ScannerArgs),
     /// Record published indexes in a binary transparency log (git repository).
     Btlog(BtlogArgs),
+    /// Publish a signed APK and metadata as a nightly build.
+    Nightly(NightlyArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -182,6 +184,54 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct NightlyArgs {
+    /// Signed APK to publish as a nightly build.
+    #[arg(long)]
+    apk: PathBuf,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    /// Nightly versionCode; defaults to YYYYMMDDHH in UTC.
+    #[arg(long)]
+    version_code: Option<i64>,
+    /// versionName written to metadata; defaults to the APK value.
+    #[arg(long)]
+    version_name: Option<String>,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    summary: Option<String>,
+    #[arg(long)]
+    description: Option<String>,
+    #[arg(long, default_value = "Unknown")]
+    license: String,
+    #[arg(long)]
+    source_code: Option<String>,
+    #[arg(long)]
+    issue_tracker: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_REPO_KEY")]
+    key: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
+    cert: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_KEYSTORE")]
+    keystore: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_STOREPASS")]
+    storepass: Option<String>,
+    #[arg(
+        long,
+        env = "FDROIDSERVER_REPO_KEY_ALIAS",
+        default_value = "fdroidserver-rs"
+    )]
+    key_alias: String,
+    #[arg(long, default_value_t = 26)]
+    min_sdk: u32,
+    /// Build metadata without signing or writing files.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -581,6 +631,7 @@ async fn main() -> Result<()> {
         Command::Import(args) => import_source(args),
         Command::Scanner(args) => scanner(args),
         Command::Btlog(args) => btlog(args),
+        Command::Nightly(args) => nightly(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -3784,6 +3835,248 @@ fn collect_repo_files(
             );
         }
     }
+    Ok(())
+}
+
+fn nightly(args: NightlyArgs) -> Result<()> {
+    let info = fdroidserver_apk::manifest::parse_apk(&args.apk)
+        .with_context(|| format!("reading {}", args.apk.display()))?;
+    let version_code = match args.version_code {
+        Some(code) => code,
+        None => {
+            let now = time::OffsetDateTime::now_utc();
+            i64::from(now.year()) * 1_000_000
+                + i64::from(u8::from(now.month())) * 10_000
+                + i64::from(now.day()) * 100
+                + i64::from(now.hour())
+        }
+    };
+    if version_code <= 0 {
+        bail!("nightly versionCode must be positive");
+    }
+    let version_name = args
+        .version_name
+        .clone()
+        .or_else(|| (!info.version_name.is_empty()).then(|| info.version_name.clone()))
+        .unwrap_or_else(|| version_code.to_string());
+    let destination = args
+        .repo
+        .join(format!("{}_{}.apk", info.package_name, version_code));
+    let metadata_path = args.metadata.join(format!("{}.yml", info.package_name));
+
+    let identity = if args.key.is_some()
+        || args.cert.is_some()
+        || args.keystore.is_some()
+        || args.storepass.is_some()
+    {
+        Some(load_signing_identity(
+            args.key.as_deref(),
+            args.cert.as_deref(),
+            args.keystore.as_deref(),
+            args.storepass.as_deref(),
+        )?)
+    } else {
+        None
+    };
+
+    let existing = std::fs::read_to_string(&metadata_path).ok();
+    let mut value = match &existing {
+        Some(text) => serde_yaml::from_str::<serde_yaml::Value>(text)
+            .with_context(|| format!("parsing {}", metadata_path.display()))?,
+        None => serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+    };
+    let mapping = value
+        .as_mapping_mut()
+        .context("metadata must be a YAML mapping")?;
+    let current_code = mapping
+        .get(serde_yaml::Value::String("CurrentVersionCode".to_owned()))
+        .and_then(serde_yaml::Value::as_i64)
+        .unwrap_or(0);
+    if version_code <= current_code {
+        bail!(
+            "nightly versionCode {version_code} must be greater than CurrentVersionCode {current_code}"
+        );
+    }
+    let name = args
+        .name
+        .clone()
+        .or_else(|| {
+            mapping
+                .get(serde_yaml::Value::String("Name".to_owned()))
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| info.package_name.clone());
+    let summary = args
+        .summary
+        .clone()
+        .or_else(|| {
+            mapping
+                .get(serde_yaml::Value::String("Summary".to_owned()))
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("Nightly build of {}", info.package_name));
+    let description = args.description.clone().or_else(|| {
+        mapping
+            .get(serde_yaml::Value::String("Description".to_owned()))
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+    });
+    let license = mapping
+        .get(serde_yaml::Value::String("License".to_owned()))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| args.license.clone());
+    let mut categories: Vec<String> = mapping
+        .get(serde_yaml::Value::String("Categories".to_owned()))
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !categories.iter().any(|category| category == "nightly") {
+        categories.push("nightly".to_owned());
+    }
+    let source_code = args.source_code.clone().or_else(|| {
+        mapping
+            .get(serde_yaml::Value::String("SourceCode".to_owned()))
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+    });
+    let issue_tracker = args.issue_tracker.clone().or_else(|| {
+        mapping
+            .get(serde_yaml::Value::String("IssueTracker".to_owned()))
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned)
+    });
+
+    mapping.insert(
+        serde_yaml::Value::String("Categories".to_owned()),
+        serde_yaml::Value::Sequence(
+            categories
+                .into_iter()
+                .map(serde_yaml::Value::String)
+                .collect(),
+        ),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("License".to_owned()),
+        serde_yaml::Value::String(license),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("Name".to_owned()),
+        serde_yaml::Value::String(name),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("Summary".to_owned()),
+        serde_yaml::Value::String(summary.clone()),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("Description".to_owned()),
+        serde_yaml::Value::String(description.unwrap_or_else(|| format!("{summary}\n"))),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("CurrentVersion".to_owned()),
+        serde_yaml::Value::String(version_name.clone()),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("CurrentVersionCode".to_owned()),
+        serde_yaml::Value::Number(version_code.into()),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("AutoUpdateMode".to_owned()),
+        serde_yaml::Value::String("None".to_owned()),
+    );
+    mapping.insert(
+        serde_yaml::Value::String("UpdateCheckMode".to_owned()),
+        serde_yaml::Value::String("None".to_owned()),
+    );
+    if let Some(source_code) = source_code {
+        mapping.insert(
+            serde_yaml::Value::String("SourceCode".to_owned()),
+            serde_yaml::Value::String(source_code),
+        );
+    }
+    if let Some(issue_tracker) = issue_tracker {
+        mapping.insert(
+            serde_yaml::Value::String("IssueTracker".to_owned()),
+            serde_yaml::Value::String(issue_tracker),
+        );
+    }
+    let canonical = canonical_metadata(&serde_yaml::to_string(&value)?)?;
+
+    if args.dry_run {
+        println!(
+            "nightly dry-run: {} {} ({}) -> {}",
+            info.package_name,
+            version_name,
+            version_code,
+            destination.display()
+        );
+        print!("{canonical}");
+        return Ok(());
+    }
+
+    std::fs::create_dir_all(&args.repo)?;
+    std::fs::create_dir_all(&args.metadata)?;
+    let stored = match &identity {
+        Some((key_pem, cert_pem)) => {
+            let fingerprint = apksigner_rs::pkcs12::certificate_sha256(cert_pem)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            let temporary = args.repo.join(format!(".{}.tmp", version_code));
+            apksigner_rs::sign::sign_apk_v1_v2_v3(
+                &args.apk,
+                &temporary,
+                key_pem,
+                cert_pem,
+                &args.key_alias,
+                args.min_sdk,
+            )
+            .with_context(|| format!("signing {}", args.apk.display()))?;
+            let signature = match apksigner_rs::verify_apk_signature(&temporary) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&temporary);
+                    bail!("signed nightly APK failed verification: {error}");
+                }
+            };
+            if signature.signer_sha256 != fingerprint {
+                let _ = std::fs::remove_file(&temporary);
+                bail!(
+                    "nightly signer {} does not match certificate {fingerprint}",
+                    signature.signer_sha256
+                );
+            }
+            std::fs::rename(&temporary, &destination)
+                .with_context(|| format!("moving {}", destination.display()))?;
+            destination.clone()
+        }
+        None => {
+            eprintln!("warning: no signing identity supplied; copying the APK as-is");
+            std::fs::copy(&args.apk, &destination)
+                .with_context(|| format!("copying to {}", destination.display()))?;
+            destination.clone()
+        }
+    };
+    write_metadata_atomically(&metadata_path, &canonical)?;
+    println!(
+        "nightly {} {} ({}) -> {}",
+        info.package_name,
+        version_name,
+        version_code,
+        stored.display()
+    );
+    println!("metadata: {}", metadata_path.display());
+    println!(
+        "next: fdroidserver update --repo {} --metadata {}",
+        args.repo.display(),
+        args.metadata.display()
+    );
     Ok(())
 }
 

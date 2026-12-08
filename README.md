@@ -232,6 +232,31 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver nightly`
+
+```sh
+fdroidserver nightly --apk app-release.apk --metadata metadata --repo repo \
+  --keystore repo.p12 --storepass "$STOREPASS" --key-alias repo
+```
+
+Publishes a signed APK as a nightly build:
+
+- parses the APK natively for package and version name;
+- assigns `--version-code` (default UTC `YYYYMMDDHH`) and refuses to go
+  backwards or reuse the current `CurrentVersionCode`;
+- re-signs with the repository key (PKCS#12 or PEM) to
+  `repo/<package>_<versionCode>.apk`, or copies the APK unchanged with a warning
+  when no key is supplied;
+- writes or updates `metadata/<package>.yml` with `Categories` including
+  `nightly`, `UpdateCheckMode: None`, `AutoUpdateMode: None`,
+  `CurrentVersion`/`CurrentVersionCode` and optional name/summary/license/
+  source-code/issue-tracker fields.
+
+Existing fields and previous nightly APKs are preserved. `--dry-run` prints the
+metadata and target path without writing or signing. CI-forge automation, the
+debug-keystore SSH deploy key, git mirror pushes and `--archive-older` are not
+implemented yet.
+
 ### `fdroidserver btlog`
 
 ```sh
@@ -494,6 +519,7 @@ cargo test --workspace
 | `import` (local source tree) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
 | `btlog` (git-backed transparency log) | Implemented |
+| `nightly` (signed APK + metadata publishing) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |

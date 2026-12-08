@@ -1,0 +1,153 @@
+use std::path::Path;
+use std::process::Command;
+
+fn env(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn nightly(
+    dir: &Path,
+    apk: &str,
+    keystore: &str,
+    storepass: &str,
+    alias: &str,
+    version_code: i64,
+    extra: &[&str],
+) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .arg("nightly")
+        .args(["--apk", apk])
+        .args(["--metadata", dir.join("metadata").to_str().unwrap()])
+        .args(["--repo", dir.join("repo").to_str().unwrap()])
+        .args(["--keystore", keystore, "--storepass", storepass])
+        .args(["--key-alias", alias])
+        .args(["--version-code", &version_code.to_string()])
+        .args(["--name", "NeoLists Nightly"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+fn metadata_value(dir: &Path) -> serde_yaml::Value {
+    serde_yaml::from_str(
+        &std::fs::read_to_string(dir.join("metadata/io.alexis900.neolists.yml")).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn nightly_publishes_signed_apks_and_metadata() {
+    let (Some(apk), Some(keystore), Some(storepass), Some(alias), Some(apksigner)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+        env("FDROIDSERVER_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: APK, keystore or apksigner env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let first = 2026120901;
+    let output = nightly(
+        dir.path(),
+        &apk,
+        &keystore,
+        &storepass,
+        &alias,
+        first,
+        &["--version-name", "0.13.0-nightly", "--license", "MIT"],
+    );
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("nightly io.alexis900.neolists 0.13.0-nightly (2026120901)"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value = metadata_value(dir.path());
+    assert_eq!(value["Name"], "NeoLists Nightly");
+    assert_eq!(value["License"], "MIT");
+    assert_eq!(value["CurrentVersion"], "0.13.0-nightly");
+    assert_eq!(value["CurrentVersionCode"].as_i64(), Some(first));
+    assert_eq!(value["UpdateCheckMode"], "None");
+    assert_eq!(value["AutoUpdateMode"], "None");
+    assert!(
+        value["Categories"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|category| category == "nightly")
+    );
+
+    let published = dir
+        .path()
+        .join(format!("repo/io.alexis900.neolists_{first}.apk"));
+    assert!(published.is_file());
+    let verify = Command::new(&apksigner)
+        .args(["verify", "--print-certs"])
+        .arg(&published)
+        .output()
+        .unwrap();
+    assert!(
+        verify.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    let second = first + 1;
+    let output = nightly(dir.path(), &apk, &keystore, &storepass, &alias, second, &[]);
+    assert!(output.status.success());
+    assert_eq!(
+        metadata_value(dir.path())["CurrentVersionCode"].as_i64(),
+        Some(second)
+    );
+    assert!(
+        dir.path()
+            .join(format!("repo/io.alexis900.neolists_{second}.apk"))
+            .is_file()
+    );
+    assert!(published.is_file(), "previous nightly APK must remain");
+
+    let output = nightly(dir.path(), &apk, &keystore, &storepass, &alias, first, &[]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("must be greater than"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let dry = first + 2;
+    let output = nightly(
+        dir.path(),
+        &apk,
+        &keystore,
+        &storepass,
+        &alias,
+        dry,
+        &["--dry-run"],
+    );
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("nightly dry-run"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        !dir.path()
+            .join(format!("repo/io.alexis900.neolists_{dry}.apk"))
+            .exists()
+    );
+    assert_eq!(
+        metadata_value(dir.path())["CurrentVersionCode"].as_i64(),
+        Some(second)
+    );
+}
