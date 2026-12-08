@@ -32,6 +32,8 @@ enum Command {
     Build(BuildArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
+    /// Deploy the repository to a local or remote destination with rsync.
+    Deploy(DeployArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -130,11 +132,25 @@ struct InstallArgs {
     apksigner: PathBuf,
 }
 
+#[derive(Debug, Parser)]
+struct DeployArgs {
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    /// Local path or rsync destination (user@host:/path). Overrides config.yml.
+    #[arg(long)]
+    destination: Option<String>,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long, env = "RSYNC", default_value = "rsync")]
+    rsync: PathBuf,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Config {
     repo_url: Option<String>,
     repo_name: Option<String>,
     repo_description: Option<String>,
+    deploy_destination: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -193,7 +209,62 @@ async fn main() -> Result<()> {
         Command::Update(args) => update(args).await,
         Command::Build(args) => build(args).await,
         Command::Install(args) => install(args).await,
+        Command::Deploy(args) => deploy(args),
     }
+}
+
+fn deploy(args: DeployArgs) -> Result<()> {
+    let config: Config = match std::fs::read_to_string("config.yml") {
+        Ok(contents) => serde_yaml::from_str(&contents).context("parsing config.yml")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(error) => return Err(error).context("reading config.yml"),
+    };
+    let destination = args
+        .destination
+        .or(config.deploy_destination)
+        .context("--destination or config.yml deploy_destination is required")?;
+    verify_repository(&args.repo)?;
+
+    let source = format!("{}/", args.repo.display());
+    let mut command = std::process::Command::new(&args.rsync);
+    command.args(["-a", "--delete", "--itemize-changes"]);
+    if args.dry_run {
+        command.arg("--dry-run");
+    }
+    command.arg(&source).arg(&destination);
+    let status = command
+        .status()
+        .with_context(|| format!("running {}", args.rsync.display()))?;
+    if !status.success() {
+        bail!("rsync failed with {status}");
+    }
+    println!(
+        "deployed {} -> {}{}",
+        args.repo.display(),
+        destination,
+        if args.dry_run { " (dry-run)" } else { "" }
+    );
+    Ok(())
+}
+
+fn verify_repository(repo: &Path) -> Result<()> {
+    let index = std::fs::read(repo.join("index-v2.json"))
+        .context("index-v2.json is missing; run update first")?;
+    let v1 = std::fs::read(repo.join("index-v1.json")).context("index-v1.json is missing")?;
+    let entry_bytes = std::fs::read(repo.join("entry.json")).context("entry.json is missing")?;
+    let jar = repo.join("entry.jar");
+    if !jar.is_file() {
+        bail!("entry.jar is missing; sign the repository before deploying");
+    }
+    let _: fdroidserver_index::IndexV1 = serde_json::from_slice(&v1)?;
+    let _: fdroidserver_index::IndexV2 = serde_json::from_slice(&index)?;
+    let entry: fdroidserver_index::Entry = serde_json::from_slice(&entry_bytes)?;
+    let actual = sha256_hex(&std::fs::read(repo.join("index-v2.json"))?);
+    if entry.index.sha256 != actual {
+        bail!("entry.json does not match index-v2.json");
+    }
+    fdroidserver_repo::verify_jar_contents(&jar, &entry_bytes)?;
+    Ok(())
 }
 
 async fn install(args: InstallArgs) -> Result<()> {
@@ -703,6 +774,11 @@ fn millis(time: SystemTime) -> i64 {
 
 fn now_millis() -> i64 {
     millis(SystemTime::now())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn file_sha256(path: &Path) -> Result<String> {

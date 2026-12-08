@@ -70,6 +70,19 @@ fdroidserver install io.example.app --repo repo
 - `--all` instala la última versión de cada paquete, `--version-code` fija una,
   `--device` elige el serial y `--adb` permite usar otro binario.
 
+## CLI `fdroidserver deploy`
+
+Publica el repositorio con `rsync` a un destino local o remoto:
+
+```sh
+fdroidserver deploy --repo repo --destination /var/www/fdroid/repo
+fdroidserver deploy --repo repo --destination user@host:/srv/fdroid/repo --dry-run
+```
+
+Antes de copiar verifica `index-v2.json`, `index-v1.json`, `entry.json` y que
+`entry.jar` contenga el `entry.json` servido. El destino también puede venir de
+`deploy_destination` en `config.yml`.
+
 ## Uso como librería
 
 ```rust
@@ -138,7 +151,9 @@ cargo test --workspace
   pasos shell: implementado sin buildserver aislado.
 - `fdroid install` vía adb con verificación del `versionCode` instalado:
   implementado.
-- No incluye `deploy`, mirrors ni la CLI completa de `fdroidserver`.
+- `fdroid deploy` con `rsync`, comprobación de integridad y `--dry-run`:
+  implementado.
+- No incluye mirrors ni la CLI completa de `fdroidserver`.
 
 ## Licencia
 
