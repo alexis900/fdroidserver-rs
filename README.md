@@ -140,6 +140,10 @@ Creates and signs `entry.jar` from the existing `entry.json`, verifies the JAR
 contents, writes `fingerprint.txt` and prints the SHA-256 certificate
 fingerprint. Options: `--key-alias`, `--apksigner`, `--keytool`.
 
+With `--key` (PKCS#8 PEM) and `--cert` (PEM) the JAR is signed in Rust by
+`apksigner-rs`, without Java. Without them the command falls back to the
+PKCS#12 + `apksigner` path.
+
 ## Environment variables
 
 All variables use the `FDROIDSERVER_` prefix:
@@ -152,6 +156,8 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_REPO_KEYSTORE` | signer, signindex | PKCS#12 keystore |
 | `FDROIDSERVER_REPO_STOREPASS` | signer, signindex | keystore password |
 | `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex | key alias |
+| `FDROIDSERVER_REPO_KEY` | signer, signindex | PKCS#8 PEM private key (Rust signing) |
+| `FDROIDSERVER_REPO_CERT` | signer, signindex | PEM certificate (Rust signing) |
 | `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
 | `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
 | `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
@@ -164,10 +170,8 @@ The server does not need the keystore when a signer socket is configured:
 
 ```sh
 FDROIDSERVER_SIGNER_SOCKET=/run/fdroidserver/signer.sock \
-FDROIDSERVER_REPO_KEYSTORE=/path/repo-signing.p12 \
-FDROIDSERVER_REPO_STOREPASS=... \
-FDROIDSERVER_REPO_KEY_ALIAS=... \
-FDROIDSERVER_APKSIGNER=/path/apksigner \
+FDROIDSERVER_REPO_KEY=/path/signing-key.pem \
+FDROIDSERVER_REPO_CERT=/path/signing-cert.pem \
 cargo run -p fdroidserver-signer
 ```
 
@@ -211,7 +215,8 @@ cargo test --workspace
 | Mirror health checks and multi-mirror deployment | Pending |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
-| APK signing / ECDSA / JAR signing in Rust | Pending |
+| `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
+| APK signing / ECDSA / PKCS#12 in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); APK verification already native |

@@ -217,6 +217,12 @@ struct SignIndexArgs {
         default_value = "fdroidserver-rs"
     )]
     key_alias: String,
+    /// PKCS#8 PEM private key. With --cert, signs in Rust without Java.
+    #[arg(long, env = "FDROIDSERVER_REPO_KEY")]
+    key: Option<PathBuf>,
+    /// PEM certificate matching --key.
+    #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
+    cert: Option<PathBuf>,
     #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
     apksigner: PathBuf,
     #[arg(long, env = "FDROIDSERVER_KEYTOOL", default_value = "keytool")]
@@ -306,16 +312,31 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
     if entry.index.sha256 != sha256_hex(&index) {
         bail!("entry.json does not match index-v2.json");
     }
-    let keystore = args.keystore.context("--keystore is required")?;
-    let storepass = args.storepass.context("--storepass is required")?;
-    let signer = CommandJarSigner {
-        apksigner: absolute_tool(&args.apksigner).into(),
-        keystore,
-        storepass,
-        key_alias: args.key_alias,
-    };
     let jar = args.repo.join("entry.jar");
-    sign_entry_jar(&jar, &entry_bytes, &signer).context("signing entry.jar")?;
+    if let (Some(key), Some(cert)) = (&args.key, &args.cert) {
+        apksigner_rs::jar::sign_jar_v1(
+            "entry.json",
+            &entry_bytes,
+            &std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?,
+            &std::fs::read_to_string(cert)
+                .with_context(|| format!("reading {}", cert.display()))?,
+            &args.key_alias,
+            &jar,
+        )
+        .context("signing entry.jar in Rust")?;
+    } else {
+        let keystore = args
+            .keystore
+            .context("--keystore or --key/--cert is required")?;
+        let storepass = args.storepass.context("--storepass is required")?;
+        let signer = CommandJarSigner {
+            apksigner: absolute_tool(&args.apksigner).into(),
+            keystore,
+            storepass,
+            key_alias: args.key_alias,
+        };
+        sign_entry_jar(&jar, &entry_bytes, &signer).context("signing entry.jar")?;
+    }
     let fingerprint =
         keytool_fingerprint(&args.keytool, &jar).context("reading entry.jar fingerprint")?;
     std::fs::write(

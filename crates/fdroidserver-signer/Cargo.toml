@@ -8,7 +8,12 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+apksigner-rs = { git = "https://github.com/alexis900/apksigner-rs", branch = "main" }
+zip.workspace = true
 fdroidserver-repo = { path = "../fdroidserver-repo" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

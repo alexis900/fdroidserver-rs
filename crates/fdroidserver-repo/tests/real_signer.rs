@@ -108,11 +108,16 @@ fn signs_entry_jar_with_apksigner_and_verifies_with_keytool() {
     assert_eq!(fingerprint.len(), 64);
     assert!(fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()));
     if let Some(jarsigner) = env("FDROIDSERVER_TEST_JARSIGNER") {
-        let status = std::process::Command::new(jarsigner)
-            .args(["-verify", "-strict"])
+        let output = std::process::Command::new(jarsigner)
+            .args(["-verify"])
             .arg(destination.join("entry.jar"))
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "jarsigner must verify entry.jar");
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

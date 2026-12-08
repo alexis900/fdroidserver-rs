@@ -4,6 +4,7 @@
 //! domain socket. It refuses to start with database credentials in its
 //! environment and never opens a TCP listener.
 
+use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,10 +20,8 @@ fn main() -> Result<()> {
     let socket =
         path("FDROIDSERVER_SIGNER_SOCKET").context("FDROIDSERVER_SIGNER_SOCKET is required")?;
     let apksigner = path("FDROIDSERVER_APKSIGNER").unwrap_or_else(|| PathBuf::from("apksigner"));
-    let keystore =
-        path("FDROIDSERVER_REPO_KEYSTORE").context("FDROIDSERVER_REPO_KEYSTORE is required")?;
-    let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
-        .context("FDROIDSERVER_REPO_STOREPASS is required")?;
+    let pem_key = path("FDROIDSERVER_REPO_KEY");
+    let pem_cert = path("FDROIDSERVER_REPO_CERT");
     let key_alias = std::env::var("FDROIDSERVER_REPO_KEY_ALIAS")
         .unwrap_or_else(|_| "fdroidserver-rs".to_owned());
 
@@ -43,14 +42,54 @@ fn main() -> Result<()> {
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
         .context("restricting signer socket permissions")?;
 
-    let signer: Arc<dyn JarSigner> = Arc::new(CommandJarSigner {
-        apksigner,
-        keystore,
-        storepass,
-        key_alias,
-    });
+    let signer: Arc<dyn JarSigner> = match (pem_key, pem_cert) {
+        (Some(key), Some(cert)) => Arc::new(PemJarSigner {
+            key: std::fs::read_to_string(key)?,
+            cert: std::fs::read_to_string(cert)?,
+            alias: key_alias,
+        }),
+        _ => {
+            let keystore = path("FDROIDSERVER_REPO_KEYSTORE")
+                .context("FDROIDSERVER_REPO_KEYSTORE or FDROIDSERVER_REPO_KEY/CERT is required")?;
+            let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
+                .context("FDROIDSERVER_REPO_STOREPASS is required")?;
+            Arc::new(CommandJarSigner {
+                apksigner,
+                keystore,
+                storepass,
+                key_alias,
+            })
+        }
+    };
     eprintln!("fdroidserver-signer listening on {}", socket.display());
     serve_signer(listener, signer).context("serving signing requests")
+}
+
+struct PemJarSigner {
+    key: String,
+    cert: String,
+    alias: String,
+}
+
+impl JarSigner for PemJarSigner {
+    fn sign(&self, jar: &std::path::Path) -> Result<(), fdroidserver_repo::RepoError> {
+        let file = std::fs::File::open(jar)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        let mut entry = Vec::new();
+        archive
+            .by_name("entry.json")
+            .map_err(|error| fdroidserver_repo::RepoError::Verification(error.to_string()))?
+            .read_to_end(&mut entry)?;
+        apksigner_rs::jar::sign_jar_v1(
+            "entry.json",
+            &entry,
+            &self.key,
+            &self.cert,
+            &self.alias,
+            jar,
+        )
+        .map_err(|error| fdroidserver_repo::RepoError::Signing(error.to_string()))
+    }
 }
 
 fn path(key: &str) -> Option<PathBuf> {
