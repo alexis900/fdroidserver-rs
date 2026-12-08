@@ -144,6 +144,19 @@ With `--key` (PKCS#8 PEM) and `--cert` (PEM) the JAR is signed in Rust by
 `apksigner-rs`, without Java. Without them the command falls back to the
 PKCS#12 + `apksigner` path.
 
+### `fdroidserver signapk`
+
+Signs an APK with APK Signature Scheme v2/v3 in Rust:
+
+```sh
+fdroidserver signapk --input unsigned.apk --output signed.apk \
+  --key key.pem --cert cert.pem --min-sdk 26
+```
+
+It strips inherited v1 signature files, rebuilds the ZIP, inserts the APK
+Signing Block and computes the content digest in Rust. v1 signing of APKs is
+still pending.
+
 ## Environment variables
 
 All variables use the `FDROIDSERVER_` prefix:
@@ -215,8 +228,9 @@ cargo test --workspace
 | Mirror health checks and multi-mirror deployment | Pending |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
+| APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
-| APK signing / ECDSA / PKCS#12 in Rust | Pending |
+| APK v1 signing / ECDSA / PKCS#12 in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); APK verification already native |

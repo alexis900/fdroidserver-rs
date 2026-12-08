@@ -49,6 +49,9 @@ enum Command {
     /// Sign an existing entry.json into entry.jar.
     #[command(name = "signindex")]
     SignIndex(SignIndexArgs),
+    /// Sign an APK with v2/v3 using a PEM key and certificate.
+    #[command(name = "signapk")]
+    SignApk(SignApkArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -229,6 +232,20 @@ struct SignIndexArgs {
     keytool: PathBuf,
 }
 
+#[derive(Debug, Parser)]
+struct SignApkArgs {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+    #[arg(long, env = "FDROIDSERVER_REPO_KEY")]
+    key: PathBuf,
+    #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
+    cert: PathBuf,
+    #[arg(long, default_value_t = 26)]
+    min_sdk: u32,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Config {
     repo_url: Option<String>,
@@ -301,7 +318,27 @@ async fn main() -> Result<()> {
         Command::Search(args) => search(args),
         Command::Lint(args) => lint(args),
         Command::SignIndex(args) => signindex(args),
+        Command::SignApk(args) => signapk(args),
     }
+}
+
+fn signapk(args: SignApkArgs) -> Result<()> {
+    apksigner_rs::sign::sign_apk_v2_v3(
+        &args.input,
+        &args.output,
+        &std::fs::read_to_string(&args.key)
+            .with_context(|| format!("reading {}", args.key.display()))?,
+        &std::fs::read_to_string(&args.cert)
+            .with_context(|| format!("reading {}", args.cert.display()))?,
+        args.min_sdk,
+    )
+    .context("signing APK in Rust")?;
+    println!(
+        "signed {} -> {}",
+        args.input.display(),
+        args.output.display()
+    );
+    Ok(())
 }
 
 fn signindex(args: SignIndexArgs) -> Result<()> {
