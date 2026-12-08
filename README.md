@@ -232,6 +232,30 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver scanner`
+
+```sh
+fdroidserver scanner path/to/source
+fdroidserver scanner path/to/source --json --exit-code
+fdroidserver scanner path/to/source --exclude app/libs --no-binaries
+```
+
+Scans a source tree for common F-Droid red flags:
+
+- `Tracking`: Firebase, Google Analytics/Ads, Crashlytics and Facebook events/ads
+  references in Java/Kotlin/Gradle/XML and related text files;
+- `Ads`: Amazon ads;
+- `NonFreeComp`: Amazon IAP;
+- `NonFreeNet`: Google Play Core/Review;
+- `NonFreeAssets`: prebuilt `.a`, `.aar`, `.class`, `.dex`, `.jar`, `.so`,
+  `.zip` and `.wasm` files (the Gradle wrapper is ignored).
+
+Findings include the relative path and line of the first match per signature.
+`--json` emits structured results; `--exit-code` returns 1 when anything is
+found; `--exclude` skips path prefixes and `--no-binaries` disables binary
+detection. This is a focused subset of the original signature database and does
+not inspect APK contents, check permissions or query remote signature caches.
+
 ### `fdroidserver import`
 
 ```sh
@@ -446,6 +470,7 @@ cargo test --workspace
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP and git Tags) | Implemented |
 | `import` (local source tree) | Implemented |
+| `scanner` (code, tracking and prebuilt binaries) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |

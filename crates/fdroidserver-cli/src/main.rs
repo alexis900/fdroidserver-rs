@@ -54,6 +54,8 @@ enum Command {
     Checkupdates(CheckupdatesArgs),
     /// Extract package metadata from a local source tree into metadata/.
     Import(ImportArgs),
+    /// Scan a source tree for non-free, tracking and prebuilt binary red flags.
+    Scanner(ScannerArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -178,6 +180,24 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct ScannerArgs {
+    /// Source tree to scan.
+    #[arg(default_value = ".")]
+    source: PathBuf,
+    #[arg(long)]
+    json: bool,
+    /// Exit with code 1 when findings are present.
+    #[arg(long)]
+    exit_code: bool,
+    /// Do not report prebuilt binary files.
+    #[arg(long)]
+    no_binaries: bool,
+    /// Skip paths with this prefix (repeatable, relative to the source).
+    #[arg(long = "exclude")]
+    excludes: Vec<String>,
 }
 
 #[derive(Debug, Parser)]
@@ -539,6 +559,7 @@ async fn main() -> Result<()> {
         Command::Gpgsign(args) => gpgsign(args),
         Command::Checkupdates(args) => checkupdates(args).await,
         Command::Import(args) => import_source(args),
+        Command::Scanner(args) => scanner(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -3281,6 +3302,209 @@ fn git_output(directory: &Path, args: &[&str]) -> Option<String> {
     }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if value.is_empty() { None } else { Some(value) }
+}
+
+#[derive(Debug, Serialize)]
+struct ScanFinding {
+    #[serde(rename = "antiFeature")]
+    anti_feature: String,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    signature: String,
+}
+
+const SCAN_SIGNATURES: &[(&str, &str)] = &[
+    ("com.google.firebase", "Tracking"),
+    ("com.google.android.gms.ads", "Tracking"),
+    ("com.google.android.gms.analytics", "Tracking"),
+    ("com.crashlytics", "Tracking"),
+    ("com.facebook.appevents", "Tracking"),
+    ("com.facebook.ads", "Tracking"),
+    ("com.amazon.device.ads", "Ads"),
+    ("com.amazon.device.iap", "NonFreeComp"),
+    ("com.google.android.play:core", "NonFreeNet"),
+    ("com.google.android.play:review", "NonFreeNet"),
+];
+
+const SCAN_TEXT_EXTENSIONS: &[&str] = &[
+    "java",
+    "kt",
+    "kts",
+    "gradle",
+    "groovy",
+    "xml",
+    "properties",
+    "smali",
+    "json",
+    "toml",
+    "pro",
+    "txt",
+    "md",
+];
+
+fn scanner(args: ScannerArgs) -> Result<()> {
+    let source = args
+        .source
+        .canonicalize()
+        .with_context(|| format!("resolving {}", args.source.display()))?;
+    if !source.is_dir() {
+        bail!("{} is not a directory", source.display());
+    }
+    let excludes: Vec<String> = args
+        .excludes
+        .iter()
+        .map(|exclude| exclude.trim_matches('/').to_owned())
+        .filter(|exclude| !exclude.is_empty())
+        .collect();
+    let mut findings = Vec::new();
+    scan_directory(
+        &source,
+        &source,
+        &excludes,
+        !args.no_binaries,
+        &mut findings,
+        0,
+    )?;
+    findings.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then(left.line.cmp(&right.line))
+            .then(left.anti_feature.cmp(&right.anti_feature))
+            .then(left.signature.cmp(&right.signature))
+    });
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&findings)?);
+    } else {
+        for finding in &findings {
+            match finding.line {
+                Some(line) => println!(
+                    "{}:{}: {}: {}",
+                    finding.path, line, finding.anti_feature, finding.signature
+                ),
+                None => println!(
+                    "{}: {}: {}",
+                    finding.path, finding.anti_feature, finding.signature
+                ),
+            }
+        }
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for finding in &findings {
+            *counts.entry(finding.anti_feature.as_str()).or_default() += 1;
+        }
+        let summary = counts
+            .iter()
+            .map(|(feature, count)| format!("{count} {feature}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if findings.is_empty() {
+            println!("scanner: 0 finding(s) in {}", source.display());
+        } else {
+            println!(
+                "scanner: {} finding(s) in {} ({summary})",
+                findings.len(),
+                source.display()
+            );
+        }
+    }
+    if args.exit_code && !findings.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn scan_directory(
+    root: &Path,
+    directory: &Path,
+    excludes: &[String],
+    binaries: bool,
+    findings: &mut Vec<ScanFinding>,
+    depth: usize,
+) -> Result<()> {
+    if depth > 20 {
+        return Ok(());
+    }
+    let entries =
+        std::fs::read_dir(directory).with_context(|| format!("reading {}", directory.display()))?;
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if excludes
+            .iter()
+            .any(|exclude| relative == *exclude || relative.starts_with(&format!("{exclude}/")))
+        {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if matches!(
+                name.as_str(),
+                ".git" | ".gradle" | "build" | "node_modules" | "target" | "tmp" | ".idea"
+            ) || name.starts_with('.')
+            {
+                continue;
+            }
+            scan_directory(root, &path, excludes, binaries, findings, depth + 1)?;
+            continue;
+        }
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if binaries && is_prebuilt_binary(&name, &extension) {
+            findings.push(ScanFinding {
+                anti_feature: "NonFreeAssets".to_owned(),
+                path: relative.clone(),
+                line: None,
+                signature: "prebuilt binary".to_owned(),
+            });
+            continue;
+        }
+        if !SCAN_TEXT_EXTENSIONS.contains(&extension.as_str()) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if bytes.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let mut reported: BTreeSet<&str> = BTreeSet::new();
+        for (index, line) in text.lines().enumerate() {
+            for (pattern, feature) in SCAN_SIGNATURES {
+                if line.contains(pattern) && reported.insert(pattern) {
+                    findings.push(ScanFinding {
+                        anti_feature: (*feature).to_owned(),
+                        path: relative.clone(),
+                        line: Some(index + 1),
+                        signature: (*pattern).to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_prebuilt_binary(name: &str, extension: &str) -> bool {
+    if matches!(name, "gradle-wrapper.jar" | "gradlew" | "gradlew.bat") {
+        return false;
+    }
+    matches!(
+        extension,
+        "a" | "aar" | "class" | "dex" | "jar" | "so" | "wasm" | "zip"
+    ) || name.contains(".so.")
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {
