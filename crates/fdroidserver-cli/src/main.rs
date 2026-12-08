@@ -18,6 +18,7 @@ use fdroidserver_repo::{
     SourceApplication, SourceCategory, SourceChannel, SourceLocalization, SourcePermission,
     SourceRelease, SourceRepository, build_repository_spec,
 };
+use regex::Regex;
 use rsa::pkcs8::EncodePrivateKey;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,8 @@ enum Command {
     Mirror(MirrorArgs),
     /// Add detached PGP signatures (.asc) to the published indexes with GnuPG.
     Gpgsign(GpgsignArgs),
+    /// Check upstream metadata for new versions and update CurrentVersion fields.
+    Checkupdates(CheckupdatesArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -173,6 +176,22 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct CheckupdatesArgs {
+    /// Only check these application IDs.
+    appids: Vec<String>,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    /// Report changes without writing metadata files.
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    json: bool,
+    /// Upstream git command used for UpdateCheckMode: Tags.
+    #[arg(long, env = "FDROIDSERVER_GIT", default_value = "git")]
+    git: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -488,6 +507,7 @@ async fn main() -> Result<()> {
         Command::Init(args) => init(args),
         Command::Mirror(args) => mirror(args).await,
         Command::Gpgsign(args) => gpgsign(args),
+        Command::Checkupdates(args) => checkupdates(args).await,
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -2588,6 +2608,386 @@ fn read_config() -> Config {
         Ok(contents) => serde_yaml::from_str(&contents).unwrap_or_default(),
         Err(_) => Config::default(),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckMetadata {
+    #[serde(rename = "RepoType", default)]
+    repo_type: Option<String>,
+    #[serde(rename = "Repo", default)]
+    repo: Option<String>,
+    #[serde(rename = "UpdateCheckMode", default)]
+    mode: Option<String>,
+    #[serde(rename = "UpdateCheckData", default)]
+    data: Option<String>,
+    #[serde(rename = "UpdateCheckIgnore", default)]
+    ignore: Option<String>,
+    #[serde(rename = "CurrentVersion", default)]
+    version: Option<String>,
+    #[serde(rename = "CurrentVersionCode", default)]
+    version_code: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct CheckResult {
+    appid: String,
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[serde(rename = "versionCode", skip_serializing_if = "Option::is_none")]
+    version_code: Option<i64>,
+    #[serde(rename = "previousVersion", skip_serializing_if = "Option::is_none")]
+    previous_version: Option<String>,
+    #[serde(
+        rename = "previousVersionCode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    previous_version_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+async fn checkupdates(args: CheckupdatesArgs) -> Result<()> {
+    if !args.metadata.is_dir() {
+        bail!(
+            "metadata directory {} does not exist",
+            args.metadata.display()
+        );
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&args.metadata)? {
+        let path = entry?.path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("yml") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let wanted: BTreeSet<&str> = args.appids.iter().map(String::as_str).collect();
+    let mut found = BTreeSet::new();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .context("building HTTP client")?;
+    let mut results = Vec::new();
+    let mut errors = 0usize;
+    for path in files {
+        let appid = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if !wanted.is_empty() && !wanted.contains(appid.as_str()) {
+            continue;
+        }
+        found.insert(appid.clone());
+        let result = check_one(&args, &client, &appid, &path).await;
+        match result {
+            Ok(result) => {
+                print_check_result(&result);
+                results.push(result);
+            }
+            Err(error) => {
+                eprintln!("{appid}: {error:#}");
+                errors += 1;
+                results.push(CheckResult {
+                    appid: appid.clone(),
+                    status: "error".to_owned(),
+                    version: None,
+                    version_code: None,
+                    previous_version: None,
+                    previous_version_code: None,
+                    error: Some(format!("{error:#}")),
+                });
+            }
+        }
+    }
+    for appid in &wanted {
+        if !found.contains(*appid) {
+            eprintln!("{appid}: metadata file not found");
+            errors += 1;
+        }
+    }
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&results)?);
+    }
+    if errors > 0 {
+        bail!("checkupdates failed for {errors} app(s)");
+    }
+    Ok(())
+}
+
+fn print_check_result(result: &CheckResult) {
+    let version = result.version.as_deref().unwrap_or("?");
+    let code = result
+        .version_code
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "?".to_owned());
+    match result.status.as_str() {
+        "updated" => println!(
+            "{}: {version} ({code}) updated (was {}/{})",
+            result.appid,
+            result.previous_version.as_deref().unwrap_or("?"),
+            result
+                .previous_version_code
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "?".to_owned())
+        ),
+        "would-update" => println!("{}: {version} ({code}) would update", result.appid),
+        "ignored" => println!("{}: {version} ({code}) ignored", result.appid),
+        "skipped" => println!("{}: skipped", result.appid),
+        "unsupported" => println!(
+            "{}: skipped ({})",
+            result.appid,
+            result
+                .error
+                .as_deref()
+                .unwrap_or("unsupported UpdateCheckMode")
+        ),
+        "unchanged" => println!("{}: {version} ({code}) unchanged", result.appid),
+        _ => println!("{}: {}", result.appid, result.status),
+    }
+}
+
+async fn check_one(
+    args: &CheckupdatesArgs,
+    client: &reqwest::Client,
+    appid: &str,
+    path: &Path,
+) -> Result<CheckResult> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let metadata: CheckMetadata =
+        serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let mode = metadata.mode.as_deref().unwrap_or("None").trim().to_owned();
+    if matches!(mode.as_str(), "" | "None" | "Static") {
+        return Ok(CheckResult {
+            appid: appid.to_owned(),
+            status: "skipped".to_owned(),
+            version: metadata.version,
+            version_code: metadata.version_code,
+            previous_version: None,
+            previous_version_code: None,
+            error: None,
+        });
+    }
+    let (version, version_code) = if mode == "HTTP" {
+        check_http(client, metadata.data.as_deref()).await?
+    } else if mode == "Tags" || mode.starts_with("Tags:") {
+        if let Some(repo_type) = metadata.repo_type.as_deref()
+            && repo_type != "git"
+        {
+            bail!("UpdateCheckMode: Tags only supports RepoType: git");
+        }
+        check_tags(
+            &args.git,
+            &mode,
+            metadata.repo.as_deref(),
+            metadata.data.as_deref(),
+        )?
+    } else {
+        return Ok(CheckResult {
+            appid: appid.to_owned(),
+            status: "unsupported".to_owned(),
+            version: metadata.version,
+            version_code: metadata.version_code,
+            previous_version: None,
+            previous_version_code: None,
+            error: Some(format!("unsupported UpdateCheckMode: {mode}")),
+        });
+    };
+    if let Some(pattern) = &metadata.ignore
+        && Regex::new(pattern)
+            .with_context(|| format!("invalid UpdateCheckIgnore for {appid}"))?
+            .is_match(&version)
+    {
+        return Ok(CheckResult {
+            appid: appid.to_owned(),
+            status: "ignored".to_owned(),
+            version: Some(version),
+            version_code: Some(version_code),
+            previous_version: metadata.version,
+            previous_version_code: metadata.version_code,
+            error: None,
+        });
+    }
+    let previous_code = metadata.version_code.unwrap_or(0);
+    let status = if version_code <= previous_code {
+        "unchanged"
+    } else if args.dry_run {
+        "would-update"
+    } else {
+        let mut value = value;
+        let mapping = value
+            .as_mapping_mut()
+            .context("metadata must be a YAML mapping")?;
+        mapping.insert(
+            serde_yaml::Value::String("CurrentVersion".to_owned()),
+            serde_yaml::Value::String(version.clone()),
+        );
+        mapping.insert(
+            serde_yaml::Value::String("CurrentVersionCode".to_owned()),
+            serde_yaml::Value::Number(version_code.into()),
+        );
+        let canonical = canonical_metadata(&serde_yaml::to_string(&value)?)?;
+        write_metadata_atomically(path, &canonical)?;
+        "updated"
+    };
+    Ok(CheckResult {
+        appid: appid.to_owned(),
+        status: status.to_owned(),
+        version: Some(version),
+        version_code: Some(version_code),
+        previous_version: metadata.version,
+        previous_version_code: metadata.version_code,
+        error: None,
+    })
+}
+
+async fn check_http(client: &reqwest::Client, data: Option<&str>) -> Result<(String, i64)> {
+    let data = data.context("UpdateCheckMode HTTP requires UpdateCheckData")?;
+    let parts: Vec<&str> = data.split('|').collect();
+    if parts.len() != 4 {
+        bail!("UpdateCheckData must have four |-separated fields");
+    }
+    let code_page = fetch_check_page(client, parts[0]).await?;
+    let code = apply_check_regex(parts[1], &code_page, "versionCode")?
+        .context("no match for versionCode")?;
+    let version_page = if parts[2] == "." {
+        code_page
+    } else {
+        fetch_check_page(client, parts[2]).await?
+    };
+    let version = apply_check_regex(parts[3], &version_page, "versionName")?
+        .context("no match for versionName")?;
+    Ok((version, parse_version_code(&code)?))
+}
+
+fn check_tags(
+    git: &Path,
+    mode: &str,
+    repo: Option<&str>,
+    data: Option<&str>,
+) -> Result<(String, i64)> {
+    let repo = repo.context("UpdateCheckMode Tags requires Repo")?;
+    let pattern = mode
+        .strip_prefix("Tags:")
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty());
+    let output = std::process::Command::new(git)
+        .args(["ls-remote", "--tags", "--refs", repo])
+        .output()
+        .with_context(|| format!("running {}", git.display()))?;
+    if !output.status.success() {
+        bail!(
+            "git ls-remote failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let filter = pattern
+        .map(Regex::new)
+        .transpose()
+        .context("invalid Tags pattern")?;
+    let mut tags = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some(tag) = line
+            .split('\t')
+            .nth(1)
+            .and_then(|reference| reference.strip_prefix("refs/tags/").map(str::to_owned))
+        else {
+            continue;
+        };
+        if filter.as_ref().is_none_or(|filter| filter.is_match(&tag)) {
+            tags.push(tag);
+        }
+    }
+    if tags.is_empty() {
+        bail!("no matching tags found");
+    }
+    let (file_code, code_regex, file_version, version_regex) = match data {
+        Some(data) => {
+            let parts: Vec<&str> = data.split('|').collect();
+            if parts.len() != 4 {
+                bail!("UpdateCheckData must have four |-separated fields");
+            }
+            (parts[0], parts[1], parts[2], parts[3])
+        }
+        None => ("", "", "", ""),
+    };
+    if !file_code.is_empty() || (!file_version.is_empty() && file_version != ".") {
+        bail!("file-based UpdateCheckData is not supported for UpdateCheckMode: Tags");
+    }
+    let mut best: Option<(String, i64)> = None;
+    for tag in tags {
+        let code =
+            apply_check_regex(code_regex, &tag, "versionCode")?.unwrap_or_else(|| tag.clone());
+        let version =
+            apply_check_regex(version_regex, &tag, "versionName")?.unwrap_or_else(|| tag.clone());
+        let code = parse_version_code(&code)?;
+        if best.as_ref().is_none_or(|(_, current)| code > *current) {
+            best = Some((version, code));
+        }
+    }
+    best.context("no tag produced version information")
+}
+
+async fn fetch_check_page(client: &reqwest::Client, url: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(url).with_context(|| format!("invalid URL {url}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("only http:// and https:// version-check URLs are supported");
+    }
+    let response = client
+        .get(parsed)
+        .send()
+        .await
+        .with_context(|| format!("downloading {url}"))?;
+    if !response.status().is_success() {
+        bail!("HTTP {} for {url}", response.status());
+    }
+    let text = response
+        .text()
+        .await
+        .with_context(|| format!("reading {url}"))?;
+    if text.len() > 2 * 1024 * 1024 {
+        bail!("{url} is larger than 2 MiB");
+    }
+    Ok(text)
+}
+
+fn apply_check_regex(pattern: &str, text: &str, field: &str) -> Result<Option<String>> {
+    if pattern.is_empty() {
+        return Ok(None);
+    }
+    let regex = Regex::new(pattern).with_context(|| format!("invalid {field} regex"))?;
+    let captures = regex
+        .captures(text)
+        .with_context(|| format!("no match for {field}"))?;
+    let value = captures
+        .get(1)
+        .with_context(|| format!("{field} regex needs a capture group"))?
+        .as_str()
+        .trim()
+        .to_owned();
+    Ok(Some(value))
+}
+
+fn parse_version_code(value: &str) -> Result<i64> {
+    let cleaned = value.trim().replace('_', "");
+    if let Ok(code) = cleaned.parse::<i64>()
+        && code > 0
+    {
+        return Ok(code);
+    }
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+        && let Ok(code) = i64::from_str_radix(hex, 16)
+        && code > 0
+    {
+        return Ok(code);
+    }
+    bail!("invalid versionCode {value:?}")
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {

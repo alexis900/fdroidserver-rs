@@ -23,6 +23,7 @@ fdroidserver-mirror = { path = "../fdroidserver-mirror" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
 rand.workspace = true
 rcgen.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 rsa.workspace = true
 serde.workspace = true

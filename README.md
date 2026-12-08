@@ -232,6 +232,28 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver checkupdates`
+
+```sh
+fdroidserver checkupdates --metadata metadata
+fdroidserver checkupdates io.example.app --metadata metadata --dry-run --json
+```
+
+Checks upstream metadata and writes `CurrentVersion`/`CurrentVersionCode` when a
+newer version is found. Supported `UpdateCheckMode`s:
+
+- `HTTP` with `UpdateCheckData: <url>|<code-regex>|<version-url>|<version-regex>`;
+  use `.` as the version URL to reuse the first page.
+- `Tags` or `Tags:<regex>` for `RepoType: git`, using `git ls-remote --tags`
+  and `UpdateCheckData` regexes against the tag name. File-based
+  `UpdateCheckData` for tags is rejected because it would require a checkout.
+
+`UpdateCheckIgnore` is applied to the found version. `None`/`Static` and
+unsupported modes (for example `RepoManifest`) are skipped. Metadata is
+rewritten in the same canonical form as `rewritemeta`; `--dry-run` reports
+changes without writing, and `--json` returns per-app results. Network and
+regex failures exit non-zero.
+
 ### `fdroidserver gpgsign`
 
 ```sh
@@ -335,6 +357,7 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_HSM_CERT` | signer, signindex | certificate PEM |
 | `FDROIDSERVER_ADB_SERVER` | install | ADB server address |
 | `FDROIDSERVER_MIRROR_TIMEOUT` | deploy, server | mirror probe timeout in seconds |
+| `FDROIDSERVER_GIT` | checkupdates | git binary for `Tags` mode |
 | `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
 | `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
 | `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
@@ -397,6 +420,7 @@ cargo test --workspace
 | `rewritemeta` (deterministic, data-loss safe) | Implemented |
 | `mirror` (indexes, APKs and hash verification) | Implemented |
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
+| `checkupdates` (HTTP and git Tags) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
