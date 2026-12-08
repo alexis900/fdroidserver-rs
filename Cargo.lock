@@ -781,6 +781,7 @@ dependencies = [
  "fdroidserver-repo",
  "rand 0.10.4",
  "rcgen",
+ "reqwest",
  "rsa 0.10.0",
  "serde",
  "serde_json",

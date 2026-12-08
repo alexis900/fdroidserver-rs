@@ -232,6 +232,28 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver mirror`
+
+```sh
+fdroidserver mirror https://mirror.example/fdroid --output-dir mirrors/example
+```
+
+Downloads a remote repository into `<output-dir>/repo` (default
+`<host>/<path>/repo`). It fetches `index-v2.json`, the optional
+`index-v1.json`, `entry.json`/`entry.jar`, every APK and optional source
+tarball referenced by the index. APKs are streamed to a temporary file and only
+moved into place after the declared size and SHA-256 match the index; an
+existing file with the right hash is skipped. `--force` re-downloads it.
+
+`entry.json` must match the index hash and size, and `entry.jar` must contain
+that exact `entry.json`. Index paths are validated before use, so `..` or
+absolute paths outside the mirror are rejected. Non-HTTP(S) URLs, missing
+indexes, truncated files and hash mismatches exit non-zero.
+
+Not implemented yet: `--archive`, `--build-logs`, `--pgp-signatures` and
+`--src-tarballs` flags; source tarballs referenced by the index are mirrored
+automatically.
+
 ### `fdroidserver signatures`
 
 ```sh
@@ -356,6 +378,7 @@ cargo test --workspace
 | `search`, `lint`, `signindex` | Implemented |
 | `readmeta` | Implemented |
 | `rewritemeta` (deterministic, data-loss safe) | Implemented |
+| `mirror` (indexes, APKs and hash verification) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
