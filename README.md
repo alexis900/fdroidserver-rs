@@ -140,9 +140,8 @@ Creates and signs `entry.jar` from the existing `entry.json`, verifies the JAR
 contents, writes `fingerprint.txt` and prints the SHA-256 certificate
 fingerprint. Options: `--key-alias`, `--apksigner`, `--keytool`.
 
-With `--key` (PKCS#8 PEM) and `--cert` (PEM) the JAR is signed in Rust by
-`apksigner-rs`, without Java. Without them the command falls back to the
-PKCS#12 + `apksigner` path.
+The JAR is signed in Rust by `apksigner-rs`. It accepts `--key`/`--cert` PEM
+or a PKCS#12 `--keystore` + `--storepass`; no Java tooling is used.
 
 ### `fdroidserver signapk`
 
@@ -232,10 +231,12 @@ cargo test --workspace
 | APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
-| ECDSA and PKCS#12/HSM in Rust | Pending |
+| ECDSA and HSM in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
-| 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest and APK verification are native |
+| 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
+| Rust-native adb | Pending |
+| External tools (`git`, `rsync`, Android SDK) | Explicitly out of scope for the Rust runtime |
 
 ## License
 

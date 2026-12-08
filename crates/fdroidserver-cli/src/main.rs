@@ -15,9 +15,8 @@ use fdroidserver_index::{
     MirrorV2, entry_for, serialize_entry, serialize_index, serialize_index_v1,
 };
 use fdroidserver_repo::{
-    CommandJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
-    SourcePermission, SourceRelease, SourceRepository, build_repository_spec, keytool_fingerprint,
-    sign_entry_jar,
+    SourceApplication, SourceCategory, SourceChannel, SourceLocalization, SourcePermission,
+    SourceRelease, SourceRepository, build_repository_spec,
 };
 use serde::Deserialize;
 
@@ -226,10 +225,6 @@ struct SignIndexArgs {
     /// PEM certificate matching --key.
     #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
     cert: Option<PathBuf>,
-    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
-    apksigner: PathBuf,
-    #[arg(long, env = "FDROIDSERVER_KEYTOOL", default_value = "keytool")]
-    keytool: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -353,32 +348,40 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
         bail!("entry.json does not match index-v2.json");
     }
     let jar = args.repo.join("entry.jar");
-    if let (Some(key), Some(cert)) = (&args.key, &args.cert) {
-        apksigner_rs::jar::sign_jar_v1(
-            "entry.json",
-            &entry_bytes,
-            &std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?,
-            &std::fs::read_to_string(cert)
-                .with_context(|| format!("reading {}", cert.display()))?,
-            &args.key_alias,
-            &jar,
-        )
-        .context("signing entry.jar in Rust")?;
+    let (key_pem, cert_pem, fingerprint) = if let (Some(key), Some(cert)) = (&args.key, &args.cert)
+    {
+        let key_pem =
+            std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
+        let cert_pem =
+            std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
+        let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        (key_pem, cert_pem, fingerprint)
     } else {
         let keystore = args
             .keystore
             .context("--keystore or --key/--cert is required")?;
         let storepass = args.storepass.context("--storepass is required")?;
-        let signer = CommandJarSigner {
-            apksigner: absolute_tool(&args.apksigner).into(),
-            keystore,
-            storepass,
-            key_alias: args.key_alias,
-        };
-        sign_entry_jar(&jar, &entry_bytes, &signer).context("signing entry.jar")?;
-    }
-    let fingerprint =
-        keytool_fingerprint(&args.keytool, &jar).context("reading entry.jar fingerprint")?;
+        let identity = apksigner_rs::pkcs12::load_pkcs12(
+            &std::fs::read(&keystore).with_context(|| format!("reading {}", keystore.display()))?,
+            &storepass,
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        (
+            identity.key_pem(),
+            identity.cert_pem(),
+            apksigner_rs::pkcs12::sha256_hex(&identity.cert_der),
+        )
+    };
+    apksigner_rs::jar::sign_jar_v1(
+        "entry.json",
+        &entry_bytes,
+        &key_pem,
+        &cert_pem,
+        &args.key_alias,
+        &jar,
+    )
+    .context("signing entry.jar in Rust")?;
     std::fs::write(
         args.repo.join("fingerprint.txt"),
         format!("{fingerprint}\n"),

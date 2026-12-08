@@ -15,7 +15,7 @@ fn signindex_signs_entry_jar_and_writes_fingerprint() {
         Some(keystore),
         Some(storepass),
         Some(alias),
-        Some(keytool),
+        Some(_keytool),
     ) = (
         env("FDROIDSERVER_TEST_APK"),
         env("FDROIDSERVER_AAPT2"),
@@ -73,10 +73,6 @@ fn signindex_signs_entry_jar_and_writes_fingerprint() {
             &storepass,
             "--key-alias",
             &alias,
-            "--apksigner",
-            &apksigner,
-            "--keytool",
-            &keytool,
         ])
         .output()
         .unwrap();
@@ -123,10 +119,6 @@ fn signindex_signs_entry_jar_and_writes_fingerprint() {
             "wrong-password",
             "--key-alias",
             &alias,
-            "--apksigner",
-            &apksigner,
-            "--keytool",
-            &keytool,
         ])
         .output()
         .unwrap();

@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use fdroidserver_repo::JarSigner;
 use fdroidserver_repo::signer::serve_signer;
-use fdroidserver_repo::{CommandJarSigner, JarSigner};
 
 fn main() -> Result<()> {
     if std::env::var_os("FDROIDSERVER_DATABASE_URL").is_some() {
@@ -19,7 +19,6 @@ fn main() -> Result<()> {
     }
     let socket =
         path("FDROIDSERVER_SIGNER_SOCKET").context("FDROIDSERVER_SIGNER_SOCKET is required")?;
-    let apksigner = path("FDROIDSERVER_APKSIGNER").unwrap_or_else(|| PathBuf::from("apksigner"));
     let pem_key = path("FDROIDSERVER_REPO_KEY");
     let pem_cert = path("FDROIDSERVER_REPO_CERT");
     let key_alias = std::env::var("FDROIDSERVER_REPO_KEY_ALIAS")
@@ -53,11 +52,12 @@ fn main() -> Result<()> {
                 .context("FDROIDSERVER_REPO_KEYSTORE or FDROIDSERVER_REPO_KEY/CERT is required")?;
             let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
                 .context("FDROIDSERVER_REPO_STOREPASS is required")?;
-            Arc::new(CommandJarSigner {
-                apksigner,
-                keystore,
-                storepass,
-                key_alias,
+            let identity = apksigner_rs::pkcs12::load_pkcs12(&std::fs::read(keystore)?, &storepass)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            Arc::new(PemJarSigner {
+                key: identity.key_pem(),
+                cert: identity.cert_pem(),
+                alias: key_alias,
             })
         }
     };
