@@ -30,6 +30,8 @@ enum Command {
     Update(UpdateArgs),
     /// Build a local recipe from metadata YAML and copy the APK to repo/.
     Build(BuildArgs),
+    /// Install a package from repo/ on a connected device with adb.
+    Install(InstallArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -105,6 +107,29 @@ struct BuildRecipe {
     srclibs: Vec<String>,
 }
 
+#[derive(Debug, Parser)]
+struct InstallArgs {
+    /// Package to install. Omit with --all.
+    package: Option<String>,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    /// Install every package in the repo.
+    #[arg(long)]
+    all: bool,
+    /// Select a specific versionCode.
+    #[arg(long)]
+    version_code: Option<i64>,
+    /// adb serial (`adb devices`).
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long, env = "ADB", default_value = "adb")]
+    adb: PathBuf,
+    #[arg(long, env = "NEOSTORE_AAPT2", default_value = "aapt2")]
+    aapt2: PathBuf,
+    #[arg(long, env = "NEOSTORE_APKSIGNER", default_value = "apksigner")]
+    apksigner: PathBuf,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Config {
     repo_url: Option<String>,
@@ -167,7 +192,113 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Update(args) => update(args).await,
         Command::Build(args) => build(args).await,
+        Command::Install(args) => install(args).await,
     }
+}
+
+async fn install(args: InstallArgs) -> Result<()> {
+    if args.package.is_none() && !args.all {
+        bail!("pass a package or --all");
+    }
+    let verifier = CommandApkVerifier::new(args.aapt2, args.apksigner, Duration::from_secs(60));
+    let mut candidates = Vec::new();
+    for path in apk_files(&args.repo)? {
+        let report = verifier
+            .verify(&path)
+            .await
+            .with_context(|| format!("verifying {}", path.display()))?;
+        if let Some(package) = &args.package
+            && &report.package_name != package
+        {
+            continue;
+        }
+        if let Some(code) = args.version_code
+            && report.version_code != code
+        {
+            continue;
+        }
+        candidates.push((path, report));
+    }
+    if candidates.is_empty() {
+        bail!("no matching APK found in {}", args.repo.display());
+    }
+    let selected: Vec<(PathBuf, ApkReport)> =
+        if args.all || args.version_code.is_some() {
+            candidates
+        } else {
+            let mut best: BTreeMap<String, (PathBuf, ApkReport)> = BTreeMap::new();
+            for (path, report) in candidates {
+                let replace = best.get(&report.package_name).is_none_or(
+                    |(_, last): &(PathBuf, ApkReport)| report.version_code > last.version_code,
+                );
+                if replace {
+                    best.insert(report.package_name.clone(), (path, report));
+                }
+            }
+            best.into_values().collect()
+        };
+
+    for (path, report) in selected {
+        let mut command = std::process::Command::new(&args.adb);
+        if let Some(device) = &args.device {
+            command.arg("-s").arg(device);
+        }
+        let status = command
+            .arg("install")
+            .arg("-r")
+            .arg(&path)
+            .status()
+            .with_context(|| format!("running {}", args.adb.display()))?;
+        if !status.success() {
+            bail!("adb install failed for {}", path.display());
+        }
+        let mut query = std::process::Command::new(&args.adb);
+        if let Some(device) = &args.device {
+            query.arg("-s").arg(device);
+        }
+        let output = query
+            .args(["shell", "dumpsys", "package", &report.package_name])
+            .output()
+            .with_context(|| format!("running {}", args.adb.display()))?;
+        if !output.status.success() {
+            bail!("adb dumpsys failed for {}", report.package_name);
+        }
+        let installed = String::from_utf8_lossy(&output.stdout);
+        let code = installed
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix("versionCode="))
+            .and_then(|value| value.parse::<i64>().ok());
+        if code != Some(report.version_code) {
+            bail!(
+                "installed versionCode for {} is {:?}, expected {}",
+                report.package_name,
+                code,
+                report.version_code
+            );
+        }
+        println!(
+            "installed {} {} ({}) from {}",
+            report.package_name,
+            report.version_name,
+            report.version_code,
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn apk_files(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in
+        std::fs::read_dir(directory).with_context(|| format!("reading {}", directory.display()))?
+    {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "apk") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 async fn build(args: BuildArgs) -> Result<()> {

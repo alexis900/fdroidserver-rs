@@ -56,6 +56,20 @@ fdroidserver build io.example.app \
 Las recetas ejecutan órdenes locales: solo deben usarse con código de confianza.
 El aislamiento tipo buildserver/VM de fdroidserver no está implementado.
 
+## CLI `fdroidserver install`
+
+Instala un APK del repositorio en un dispositivo conectado por adb:
+
+```sh
+fdroidserver install io.example.app --repo repo
+```
+
+- Verifica el APK con `fdroidserver-apk` antes de instalar.
+- Ejecuta `adb install -r` y luego `adb shell dumpsys package <paquete>`.
+- Comprueba que el `versionCode` instalado coincide con el APK.
+- `--all` instala la última versión de cada paquete, `--version-code` fija una,
+  `--device` elige el serial y `--adb` permite usar otro binario.
+
 ## Uso como librería
 
 ```rust
@@ -122,7 +136,9 @@ cargo test --workspace
 - `fdroid update` (índices desde APK + metadatos YAML): implementado.
 - `fdroid build` para recetas locales, `Repo`, `commit`, `subdir`, `srclibs` y
   pasos shell: implementado sin buildserver aislado.
-- No incluye `install`, `deploy`, mirrors ni la CLI completa de `fdroidserver`.
+- `fdroid install` vía adb con verificación del `versionCode` instalado:
+  implementado.
+- No incluye `deploy`, mirrors ni la CLI completa de `fdroidserver`.
 
 ## Licencia
 
