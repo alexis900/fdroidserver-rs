@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+pub mod signature;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ApkReport {
     pub package_name: String,
@@ -107,14 +109,21 @@ impl CommandApkVerifier {
 
     pub async fn verify_path(&self, path: &Path) -> Result<ApkReport, ApkError> {
         let badging = self.run(&self.aapt2, &["dump", "badging"], path).await?;
-        let signature = self
-            .run(
-                &self.apksigner,
-                &["verify", "--print-certs", "--verbose"],
-                path,
-            )
-            .await?;
-        parse_report(&badging, &signature)
+        let bytes = std::fs::read(path)?;
+        match signature::verify_apk_signature_bytes(&bytes) {
+            Ok(native) => parse_report_native(&badging, &native),
+            Err(signature::SignatureError::Unsupported(_)) => {
+                let signature = self
+                    .run(
+                        &self.apksigner,
+                        &["verify", "--print-certs", "--verbose"],
+                        path,
+                    )
+                    .await?;
+                parse_report(&badging, &signature)
+            }
+            Err(error) => Err(ApkError::Invalid(error.to_string())),
+        }
     }
 
     async fn run(&self, program: &Path, prefix: &[&str], path: &Path) -> Result<String, ApkError> {
@@ -208,7 +217,20 @@ impl ApkVerifier for CommandApkVerifier {
     }
 }
 
-pub fn parse_report(badging: &str, signature: &str) -> Result<ApkReport, ApkError> {
+struct BadgingInfo {
+    package_name: String,
+    version_code: i64,
+    version_name: String,
+    min_sdk: i32,
+    target_sdk: i32,
+    max_sdk: Option<i32>,
+    permissions: Vec<Permission>,
+    permissions_sdk_23: Vec<Permission>,
+    features: Vec<String>,
+    native_code: Vec<String>,
+}
+
+fn parse_badging(badging: &str) -> Result<BadgingInfo, ApkError> {
     let package_line = badging
         .lines()
         .find(|line| line.starts_with("package:"))
@@ -242,7 +264,6 @@ pub fn parse_report(badging: &str, signature: &str) -> Result<ApkReport, ApkErro
         .find_map(|line| line.strip_prefix("maxSdkVersion:'"))
         .and_then(|value| value.split('\'').next())
         .and_then(|value| value.parse::<i32>().ok());
-
     let mut permissions = Vec::new();
     let mut permissions_sdk_23 = Vec::new();
     for line in badging.lines() {
@@ -268,7 +289,58 @@ pub fn parse_report(badging: &str, signature: &str) -> Result<ApkReport, ApkErro
                 .collect()
         })
         .unwrap_or_default();
+    Ok(BadgingInfo {
+        package_name,
+        version_code,
+        version_name,
+        min_sdk,
+        target_sdk,
+        max_sdk,
+        permissions,
+        permissions_sdk_23,
+        features,
+        native_code,
+    })
+}
 
+fn report(
+    info: BadgingInfo,
+    signer_sha256: String,
+    signature_schemes: Vec<String>,
+    has_multiple_signers: bool,
+) -> ApkReport {
+    ApkReport {
+        package_name: info.package_name,
+        version_code: info.version_code,
+        version_name: info.version_name,
+        min_sdk: info.min_sdk,
+        target_sdk: info.target_sdk,
+        max_sdk: info.max_sdk,
+        signer_sha256,
+        has_multiple_signers,
+        permissions: info.permissions,
+        permissions_sdk_23: info.permissions_sdk_23,
+        features: info.features,
+        native_code: info.native_code,
+        signature_schemes,
+        verified_at: OffsetDateTime::now_utc(),
+    }
+}
+
+fn parse_report_native(
+    badging: &str,
+    signature: &signature::NativeSignature,
+) -> Result<ApkReport, ApkError> {
+    Ok(report(
+        parse_badging(badging)?,
+        signature.signer_sha256.clone(),
+        signature.schemes.clone(),
+        signature.has_multiple_signers,
+    ))
+}
+
+pub fn parse_report(badging: &str, signature: &str) -> Result<ApkReport, ApkError> {
+    let info = parse_badging(badging)?;
     let signer_sha256 = signature
         .lines()
         .find_map(|line| line.strip_prefix("Signer #1 certificate SHA-256 digest: "))
@@ -293,23 +365,7 @@ pub fn parse_report(badging: &str, signature: &str) -> Result<ApkReport, ApkErro
     if v3 {
         signature_schemes.push("v3".to_owned());
     }
-
-    Ok(ApkReport {
-        package_name,
-        version_code,
-        version_name,
-        min_sdk,
-        target_sdk,
-        max_sdk,
-        signer_sha256,
-        has_multiple_signers,
-        permissions,
-        permissions_sdk_23,
-        features,
-        native_code,
-        signature_schemes,
-        verified_at: OffsetDateTime::now_utc(),
-    })
+    Ok(report(info, signer_sha256, signature_schemes, false))
 }
 
 fn resolve_tool(tool: PathBuf) -> PathBuf {
