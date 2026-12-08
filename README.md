@@ -15,7 +15,7 @@ and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 |---|---|
 | `fdroidserver-index` | F-Droid `index-v2`, `entry.json`, RFC 7386 diffs and `index-v1` conversion |
 | `fdroidserver-repo` | Repository materialization, atomic swap, `entry.jar` signing and verification |
-| `fdroidserver-apk` | Native AndroidManifest parsing, native v2/v3 signature verification and a bubblewrap sandbox |
+| `fdroidserver-apk` | Native AndroidManifest/resources parsing, v2/v3 signature verification and a bubblewrap sandbox |
 | [apksigner-rs](https://github.com/alexis900/apksigner-rs) | Native APK Signature Scheme v2/v3 verifier (external Rust crate) |
 | `fdroidserver-signer` | Isolated signing process over a Unix socket |
 | `fdroidserver-cli` | `fdroidserver` command-line tool |
@@ -235,7 +235,8 @@ cargo test --workspace
 | Mirror URLs in both indexes | Implemented |
 | Mirror health checks and multi-mirror deployment | Pending |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
-| AndroidManifest.xml/resources parsing without `aapt2` | Implemented |
+| AndroidManifest.xml parsing without `aapt2` | Implemented |
+| `resources.arsc` reference resolution (labels/icons) | Implemented |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
 | APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |

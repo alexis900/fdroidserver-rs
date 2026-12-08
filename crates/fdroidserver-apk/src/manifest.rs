@@ -45,6 +45,10 @@ pub struct ManifestInfo {
     pub permissions_sdk_23: Vec<ManifestPermission>,
     pub features: Vec<String>,
     pub native_code: Vec<String>,
+    pub label: Option<String>,
+    pub icon: Option<String>,
+    pub label_reference: Option<u32>,
+    pub icon_reference: Option<u32>,
 }
 
 pub fn parse_apk(path: &std::path::Path) -> Result<ManifestInfo, ManifestError> {
@@ -55,6 +59,18 @@ pub fn parse_apk(path: &std::path::Path) -> Result<ManifestInfo, ManifestError> 
         .map_err(|_| ManifestError::Invalid("AndroidManifest.xml is missing".to_owned()))?
         .read_to_end(&mut manifest)?;
     let mut info = parse_manifest(&manifest)?;
+    if let Ok(mut resources) = archive.by_name("resources.arsc") {
+        let mut table = Vec::new();
+        resources.read_to_end(&mut table)?;
+        if let Ok(resources) = crate::resources::ResourceTable::parse(&table) {
+            if let Some(reference) = info.label_reference {
+                info.label = resources.resolve(reference);
+            }
+            if let Some(reference) = info.icon_reference {
+                info.icon = resources.resolve(reference);
+            }
+        }
+    }
     let mut abis = BTreeSet::new();
     for index in 0..archive.len() {
         let item = archive.by_index_raw(index)?;
@@ -148,11 +164,33 @@ fn parse_start_element(
             }
             TYPE_INT_DEC | TYPE_INT_HEX => AttributeValue::Int(i64::from(data as i32)),
             TYPE_INT_BOOLEAN => AttributeValue::Bool(data != 0),
+            0x01 => AttributeValue::Reference(data),
             _ => AttributeValue::Unknown,
         };
         attributes.push((attr_name, value));
     }
     match name.as_str() {
+        "application" => {
+            for (name, value) in &attributes {
+                match name.as_str() {
+                    "label" => match value {
+                        AttributeValue::Reference(id) => info.label_reference = Some(*id),
+                        AttributeValue::Text(text) if !text.is_empty() => {
+                            info.label = Some(text.clone())
+                        }
+                        _ => {}
+                    },
+                    "icon" => match value {
+                        AttributeValue::Reference(id) => info.icon_reference = Some(*id),
+                        AttributeValue::Text(text) if !text.is_empty() => {
+                            info.icon = Some(text.clone())
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
         "manifest" => {
             for (name, value) in &attributes {
                 match name.as_str() {
@@ -211,6 +249,7 @@ enum AttributeValue {
     Text(String),
     Int(i64),
     Bool(bool),
+    Reference(u32),
     Unknown,
 }
 
@@ -220,7 +259,7 @@ impl AttributeValue {
             Self::Text(value) => value.clone(),
             Self::Int(value) => value.to_string(),
             Self::Bool(value) => value.to_string(),
-            Self::Unknown => String::new(),
+            Self::Reference(_) | Self::Unknown => String::new(),
         }
     }
 
@@ -233,7 +272,7 @@ impl AttributeValue {
     }
 }
 
-fn parse_string_pool(chunk: &[u8]) -> Result<Vec<String>, ManifestError> {
+pub(crate) fn parse_string_pool(chunk: &[u8]) -> Result<Vec<String>, ManifestError> {
     if chunk.len() < 28 {
         return Err(ManifestError::Invalid("truncated string pool".to_owned()));
     }

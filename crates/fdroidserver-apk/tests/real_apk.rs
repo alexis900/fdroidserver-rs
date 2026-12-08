@@ -176,6 +176,17 @@ fn native_manifest_matches_aapt2_badging() {
         .unwrap();
     assert_eq!(manifest.min_sdk, min_sdk);
     assert_eq!(manifest.target_sdk, target_sdk);
+    assert_eq!(manifest.label.as_deref(), Some("NeoList"));
+    let icon = manifest.icon.as_deref().expect("resolved icon");
+    assert!(icon.starts_with("res/") && icon.ends_with(".xml"), "{icon}");
+    let archive = zip::ZipArchive::new(std::fs::File::open(&apk).unwrap()).unwrap();
+    assert!(
+        archive
+            .file_names()
+            .filter_map(Result::ok)
+            .any(|name| name == icon),
+        "missing {icon}"
+    );
 
     let mut expected_permissions: Vec<(String, Option<i32>)> = badging
         .lines()

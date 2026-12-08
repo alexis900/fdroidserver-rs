@@ -11,6 +11,7 @@ use std::time::Duration;
 use apksigner_rs::{SignatureError, verify_apk_signature_bytes};
 
 pub mod manifest;
+pub mod resources;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
