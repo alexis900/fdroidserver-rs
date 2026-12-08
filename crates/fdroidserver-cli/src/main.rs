@@ -28,6 +28,8 @@ struct Cli {
 enum Command {
     /// Generate index-v2.json, index-v1.json and entry.json from repo/.
     Update(UpdateArgs),
+    /// Build a local recipe from metadata YAML and copy the APK to repo/.
+    Build(BuildArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -49,6 +51,58 @@ struct UpdateArgs {
     aapt2: PathBuf,
     #[arg(long, env = "NEOSTORE_APKSIGNER", default_value = "apksigner")]
     apksigner: PathBuf,
+}
+
+#[derive(Debug, Parser)]
+struct BuildArgs {
+    /// Package name; metadata/<package>.yml must exist.
+    package: String,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    #[arg(long, default_value = "build")]
+    build_dir: PathBuf,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    /// Use an existing source tree instead of cloning Repo.
+    #[arg(long)]
+    source: Option<PathBuf>,
+    /// Build entry by versionCode; defaults to the last one.
+    #[arg(long)]
+    version_code: Option<i64>,
+    #[arg(long, env = "NEOSTORE_AAPT2", default_value = "aapt2")]
+    aapt2: PathBuf,
+    #[arg(long, env = "NEOSTORE_APKSIGNER", default_value = "apksigner")]
+    apksigner: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+struct BuildMetadata {
+    #[serde(rename = "Repo")]
+    repo: Option<String>,
+    #[serde(rename = "Builds", default)]
+    builds: Vec<BuildRecipe>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BuildRecipe {
+    #[serde(rename = "versionName")]
+    version_name: String,
+    #[serde(rename = "versionCode")]
+    version_code: i64,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    subdir: Option<String>,
+    #[serde(default)]
+    init: Option<String>,
+    #[serde(default)]
+    prebuild: Option<String>,
+    #[serde(rename = "build")]
+    build: String,
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    srclibs: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -112,7 +166,212 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Update(args) => update(args).await,
+        Command::Build(args) => build(args).await,
     }
+}
+
+async fn build(args: BuildArgs) -> Result<()> {
+    let metadata_path = args.metadata.join(format!("{}.yml", args.package));
+    let metadata: BuildMetadata = serde_yaml::from_str(
+        &std::fs::read_to_string(&metadata_path)
+            .with_context(|| format!("reading {}", metadata_path.display()))?,
+    )
+    .with_context(|| format!("parsing {}", metadata_path.display()))?;
+    let recipe = match args.version_code {
+        Some(code) => metadata
+            .builds
+            .iter()
+            .find(|build| build.version_code == code)
+            .with_context(|| format!("no build with versionCode {code}"))?,
+        None => metadata
+            .builds
+            .last()
+            .context("metadata has no Builds entries")?,
+    };
+
+    let source = match &args.source {
+        Some(path) => path.canonicalize().context("resolving --source")?,
+        None => {
+            let repo_url = metadata
+                .repo
+                .as_deref()
+                .context("metadata Repo is required without --source")?;
+            let target = args.build_dir.join(&args.package);
+            if !target.exists() {
+                std::fs::create_dir_all(&args.build_dir)?;
+                run_command(
+                    "git",
+                    &["clone", repo_url, target.to_str().context("build path")?],
+                    &args.build_dir,
+                    &BTreeMap::new(),
+                )?;
+            }
+            if let Some(commit) = &recipe.commit {
+                run_command("git", &["checkout", commit], &target, &BTreeMap::new())?;
+            }
+            target
+        }
+    };
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let sdk = std::env::var("ANDROID_HOME")
+        .or_else(|_| std::env::var("ANDROID_SDK_ROOT"))
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|home| format!("{home}/Android/Sdk"))
+                .unwrap_or_default()
+        });
+    env.insert("ANDROID_HOME".to_owned(), sdk.clone());
+    env.insert("ANDROID_SDK_ROOT".to_owned(), sdk.clone());
+    env.insert("AAPT2".to_owned(), absolute_tool(&args.aapt2));
+    env.insert("APKSIGNER".to_owned(), absolute_tool(&args.apksigner));
+    env.insert(
+        "ZIPALIGN".to_owned(),
+        format!("{sdk}/build-tools/34.0.0/zipalign"),
+    );
+    env.insert("D8".to_owned(), format!("{sdk}/build-tools/34.0.0/d8"));
+    env.insert("BUILD_DIR".to_owned(), source.display().to_string());
+    for srclib in &recipe.srclibs {
+        let (name, revision) = srclib
+            .split_once('@')
+            .map(|(name, revision)| (name, Some(revision)))
+            .unwrap_or((srclib.as_str(), None));
+        let lib_metadata = args.metadata.join(format!("{name}.yml"));
+        let lib: BuildMetadata = serde_yaml::from_str(
+            &std::fs::read_to_string(&lib_metadata)
+                .with_context(|| format!("reading {}", lib_metadata.display()))?,
+        )?;
+        let repo_url = lib
+            .repo
+            .as_deref()
+            .with_context(|| format!("{name} has no Repo"))?;
+        let dir = args.build_dir.join("srclibs").join(name);
+        if !dir.exists() {
+            std::fs::create_dir_all(args.build_dir.join("srclibs"))?;
+            run_command(
+                "git",
+                &["clone", repo_url, dir.to_str().context("srclib path")?],
+                &args.build_dir,
+                &BTreeMap::new(),
+            )?;
+        }
+        if let Some(revision) = revision {
+            run_command("git", &["checkout", revision], &dir, &BTreeMap::new())?;
+        }
+        env.insert(
+            format!("SRCLIB_{}", name.to_ascii_uppercase().replace('-', "_")),
+            dir.display().to_string(),
+        );
+        env.insert(format!("SRCLIB_{name}"), dir.display().to_string());
+    }
+
+    let workdir = match &recipe.subdir {
+        Some(subdir) => source.join(subdir),
+        None => source.clone(),
+    };
+    for step in [
+        recipe.init.as_deref(),
+        recipe.prebuild.as_deref(),
+        Some(recipe.build.as_str()),
+    ] {
+        let Some(script) = step else { continue };
+        run_script(script, &workdir, &env)?;
+    }
+
+    let output = match &recipe.output {
+        Some(output) => workdir.join(output),
+        None => first_apk(&workdir)?,
+    };
+    let output = output.canonicalize().with_context(|| {
+        format!(
+            "build output {} does not exist (set Builds.output)",
+            output.display()
+        )
+    })?;
+    std::fs::create_dir_all(&args.repo)?;
+    let destination = args
+        .repo
+        .join(format!("{}_{}.apk", args.package, recipe.version_code));
+    std::fs::copy(&output, &destination)?;
+
+    let verifier = CommandApkVerifier::new(args.aapt2, args.apksigner, Duration::from_secs(60));
+    let report = verifier
+        .verify(&destination)
+        .await
+        .context("verifying built APK")?;
+    if report.package_name != args.package {
+        bail!(
+            "built APK package {} does not match {}",
+            report.package_name,
+            args.package
+        );
+    }
+    if report.version_code != recipe.version_code {
+        bail!(
+            "built APK versionCode {} does not match {}",
+            report.version_code,
+            recipe.version_code
+        );
+    }
+    if report.version_name != recipe.version_name {
+        bail!(
+            "built APK versionName {} does not match {}",
+            report.version_name,
+            recipe.version_name
+        );
+    }
+    println!(
+        "built {} {} ({}) -> {}",
+        report.package_name,
+        report.version_name,
+        report.version_code,
+        destination.display()
+    );
+    Ok(())
+}
+
+fn first_apk(directory: &Path) -> Result<PathBuf> {
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "apk") {
+            candidates.push(path);
+        }
+    }
+    candidates.sort();
+    candidates
+        .into_iter()
+        .next()
+        .context("no APK output found; set Builds.output")
+}
+
+fn absolute_tool(tool: &Path) -> String {
+    tool.canonicalize()
+        .unwrap_or_else(|_| tool.to_path_buf())
+        .display()
+        .to_string()
+}
+
+fn run_script(script: &str, workdir: &Path, env: &BTreeMap<String, String>) -> Result<()> {
+    let script = format!("set -eu\n{script}");
+    run_command("sh", &["-c", &script], workdir, env)
+}
+
+fn run_command(
+    program: &str,
+    args: &[&str],
+    workdir: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<()> {
+    let status = std::process::Command::new(program)
+        .args(args)
+        .current_dir(workdir)
+        .envs(env)
+        .status()
+        .with_context(|| format!("running {program}"))?;
+    if !status.success() {
+        bail!("{program} failed with {status}");
+    }
+    Ok(())
 }
 
 async fn update(args: UpdateArgs) -> Result<()> {

@@ -33,6 +33,29 @@ También acepta `--name`, `--description`, `--timestamp`, `--aapt2` y
 `--apksigner`. Si un APK no tiene metadata, el comando falla para no publicar
 metadatos incompletos.
 
+## CLI `fdroidserver build`
+
+Construye una receta local de `metadata/<package>.yml` y copia el APK
+verificado a `repo/`.
+
+```sh
+fdroidserver build io.example.app \
+  --source ruta/al/codigo \
+  --metadata metadata --repo repo
+```
+
+- `Builds` admite `versionName`, `versionCode`, `commit`, `subdir`, `init`,
+  `prebuild`, `build`, `output` y `srclibs`.
+- Sin `--source`, clona `Repo` en `build/<package>` y hace checkout de `commit`.
+- Los `srclibs` se clonan en `build/srclibs/<nombre>` y se exportan como
+  `SRCLIB_<NOMBRE>`; también se sustituye `$$nombre$$` en las órdenes.
+- Expone `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` y
+  `$BUILD_DIR` al script.
+- Verifica package, `versionCode` y `versionName` del APK resultante.
+
+Las recetas ejecutan órdenes locales: solo deben usarse con código de confianza.
+El aislamiento tipo buildserver/VM de fdroidserver no está implementado.
+
 ## Uso como librería
 
 ```rust
@@ -96,9 +119,10 @@ cargo test --workspace
   anteriores a F-Droid 1.16.
 - Firma: `entry.jar` con `apksigner` v1 y verificación con `keytool`.
 - Snapshot: directorio inmutable + swap atómico y health check.
-- `fdroid update` (índices desde APK + metadatos YAML): implementado sin build.
-- No incluye `fdroid build`, `install`, `deploy`, mirrors ni la CLI completa de
-  `fdroidserver`.
+- `fdroid update` (índices desde APK + metadatos YAML): implementado.
+- `fdroid build` para recetas locales, `Repo`, `commit`, `subdir`, `srclibs` y
+  pasos shell: implementado sin buildserver aislado.
+- No incluye `install`, `deploy`, mirrors ni la CLI completa de `fdroidserver`.
 
 ## Licencia
 
