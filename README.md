@@ -231,7 +231,8 @@ cargo test --workspace
 | APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
-| ECDSA and HSM in Rust | Pending |
+| ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
+| HSM in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
