@@ -57,9 +57,9 @@ fn prepare(dir: &std::path::Path, apk: &str, aapt2: &str, apksigner: &str) -> st
 #[test]
 fn verify_checks_files_hashes_and_entry_jar() {
     let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("NEOSTORE_TEST_APK"),
-        env("NEOSTORE_AAPT2"),
-        env("NEOSTORE_APKSIGNER"),
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
     ) else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;

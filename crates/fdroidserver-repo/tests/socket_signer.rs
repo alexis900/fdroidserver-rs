@@ -25,11 +25,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn publication_signs_through_the_unix_socket() {
     let (Some(keystore), Some(storepass), Some(alias), Some(apksigner), Some(keytool)) = (
-        env("NEOSTORE_TEST_KEYSTORE"),
-        env("NEOSTORE_TEST_STOREPASS"),
-        env("NEOSTORE_TEST_KEY_ALIAS"),
-        env("NEOSTORE_APKSIGNER"),
-        env("NEOSTORE_KEYTOOL"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+        env("FDROIDSERVER_APKSIGNER"),
+        env("FDROIDSERVER_KEYTOOL"),
     ) else {
         eprintln!("skipping: keystore, apksigner or keytool env is not set");
         return;

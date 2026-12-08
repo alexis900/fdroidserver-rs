@@ -24,11 +24,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn signs_entry_jar_with_apksigner_and_verifies_with_keytool() {
     let (Some(keystore), Some(storepass), Some(alias), Some(apksigner), Some(keytool)) = (
-        env("NEOSTORE_TEST_KEYSTORE"),
-        env("NEOSTORE_TEST_STOREPASS"),
-        env("NEOSTORE_TEST_KEY_ALIAS"),
-        env("NEOSTORE_APKSIGNER"),
-        env("NEOSTORE_KEYTOOL"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+        env("FDROIDSERVER_APKSIGNER"),
+        env("FDROIDSERVER_KEYTOOL"),
     ) else {
         eprintln!("skipping: keystore, apksigner or keytool env is not set");
         return;
@@ -106,7 +106,7 @@ fn signs_entry_jar_with_apksigner_and_verifies_with_keytool() {
         keytool_fingerprint(&PathBuf::from(keytool), &destination.join("entry.jar")).unwrap();
     assert_eq!(fingerprint.len(), 64);
     assert!(fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    if let Some(jarsigner) = env("NEOSTORE_TEST_JARSIGNER") {
+    if let Some(jarsigner) = env("FDROIDSERVER_TEST_JARSIGNER") {
         let status = std::process::Command::new(jarsigner)
             .args(["-verify", "-strict"])
             .arg(destination.join("entry.jar"))

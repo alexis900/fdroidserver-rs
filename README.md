@@ -1,119 +1,116 @@
 # fdroidserver-rs
 
-Motor de repositorios F-Droid escrito en Rust. Genera `index-v2.json`,
-`entry.json`, `entry.jar` firmado, diffs incrementales e `index-v1.json` desde un
-conjunto de aplicaciones y APK ya verificados.
+An F-Droid repository engine written in Rust. It generates `index-v2.json`,
+`entry.json`, a signed `entry.jar`, incremental diffs and `index-v1.json` from
+verified APKs.
 
-No es un clon completo de `fdroidserver`: es la parte de repositorio/publicación
-extraída de NeoStore, con compatibilidad de formato y verificación semántica
-contra `fdroidserver` para `index-v2` y `index-v1.json`.
+It is not a complete clone of `fdroidserver` yet. It implements the repository
+and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
+`verify`, `search`, `lint` and `signindex` commands. See
+[coverage](#coverage) and the [100% Rust tracking issue](https://github.com/alexis900/fdroidserver-rs/issues/1).
 
 ## Crates
 
-| Crate | Contenido |
+| Crate | Contents |
 |---|---|
-| `fdroidserver-index` | Modelo F-Droid `index-v2`, `entry.json`, diffs RFC 7386 y conversión a `index-v1` |
-| `fdroidserver-repo` | Materialización del repositorio, swap atómico, firma de `entry.jar` y verificación |
-| `fdroidserver-apk` | Inspección y verificación de APK con `aapt2`/`apksigner` y sandbox |
-| `fdroidserver-signer` | Proceso firmador aislado por socket Unix |
-| `fdroidserver-cli` | CLI `fdroidserver update`: APKs + metadatos YAML → índices |
+| `fdroidserver-index` | F-Droid `index-v2`, `entry.json`, RFC 7386 diffs and `index-v1` conversion |
+| `fdroidserver-repo` | Repository materialization, atomic swap, `entry.jar` signing and verification |
+| `fdroidserver-apk` | APK inspection and verification with `aapt2`/`apksigner` and a bubblewrap sandbox |
+| `fdroidserver-signer` | Isolated signing process over a Unix socket |
+| `fdroidserver-cli` | `fdroidserver` command-line tool |
 
-## CLI `fdroidserver update`
-
-Genera `index-v2.json`, `index-v1.json` y `entry.json` desde un árbol
-`repo/` + `metadata/`, sin base de datos. Lee `config.yml` si existe.
+## Install
 
 ```sh
-cargo run -p fdroidserver-cli -- update \
-  --repo repo --metadata metadata \
+cargo install --path crates/fdroidserver-cli
+```
+
+## Commands
+
+### `fdroidserver update`
+
+Reads APKs from `repo/` and metadata YAML from `metadata/`, then writes
+`index-v2.json`, `index-v1.json` and `entry.json`. It does not need PostgreSQL.
+
+```sh
+fdroidserver update --repo repo --metadata metadata \
   --address https://store.example/fdroid/repo
 ```
 
-También acepta `--name`, `--description`, `--timestamp`, `--aapt2` y
-`--apksigner`. Si un APK no tiene metadata, el comando falla para no publicar
-metadatos incompletos.
+It also accepts `--name`, `--description`, `--timestamp`, `--aapt2` and
+`--apksigner`. `config.yml` (`repo_url`, `repo_name`, `repo_description`) is read
+when present. An APK without metadata aborts the command.
 
-## CLI `fdroidserver build`
+### `fdroidserver build`
 
-Construye una receta local de `metadata/<package>.yml` y copia el APK
-verificado a `repo/`.
+Builds a local recipe from `metadata/<package>.yml` and copies the verified APK
+to `repo/`.
 
 ```sh
-fdroidserver build io.example.app \
-  --source ruta/al/codigo \
+fdroidserver build io.example.app --source path/to/source \
   --metadata metadata --repo repo
 ```
 
-- `Builds` admite `versionName`, `versionCode`, `commit`, `subdir`, `init`,
-  `prebuild`, `build`, `output` y `srclibs`.
-- Sin `--source`, clona `Repo` en `build/<package>` y hace checkout de `commit`.
-- Los `srclibs` se clonan en `build/srclibs/<nombre>` y se exportan como
-  `SRCLIB_<NOMBRE>`; también se sustituye `$$nombre$$` en las órdenes.
-- Expone `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` y
-  `$BUILD_DIR` al script.
-- Verifica package, `versionCode` y `versionName` del APK resultante.
+Supported recipe fields: `versionName`, `versionCode`, `commit`, `subdir`,
+`init`, `prebuild`, `build`, `output` and `srclibs`. Without `--source`, `Repo`
+is cloned into `build/<package>` and `commit` is checked out. `srclibs` are
+cloned into `build/srclibs/<name>` and exported as `SRCLIB_<NAME>`; `$$name$$`
+is substituted in commands.
 
-Las recetas ejecutan órdenes locales: solo deben usarse con código de confianza.
-El aislamiento tipo buildserver/VM de fdroidserver no está implementado.
+The recipe sees `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` and
+`$BUILD_DIR`. Steps run with `set -eu`, so a failure aborts the build. The
+resulting APK is verified for package, `versionCode` and `versionName`.
 
-## CLI `fdroidserver install`
+Recipes execute local commands and must be trusted. The fdroidserver-style
+isolated buildserver is not implemented.
 
-Instala un APK del repositorio en un dispositivo conectado por adb:
+### `fdroidserver install`
 
 ```sh
 fdroidserver install io.example.app --repo repo
 ```
 
-- Verifica el APK con `fdroidserver-apk` antes de instalar.
-- Ejecuta `adb install -r` y luego `adb shell dumpsys package <paquete>`.
-- Comprueba que el `versionCode` instalado coincide con el APK.
-- `--all` instala la última versión de cada paquete, `--version-code` fija una,
-  `--device` elige el serial y `--adb` permite usar otro binario.
+Verifies the APK, runs `adb install -r`, then checks the installed `versionCode`
+through `adb shell dumpsys package`. `--all`, `--version-code`, `--device` and
+`--adb` are available.
 
-## CLI `fdroidserver deploy`
+### `fdroidserver deploy`
 
-Publica el repositorio con `rsync` a un destino local o remoto:
+Publishes the repository with `rsync`:
 
 ```sh
 fdroidserver deploy --repo repo --destination /var/www/fdroid/repo
 fdroidserver deploy --repo repo --destination user@host:/srv/fdroid/repo --dry-run
 ```
 
-Antes de copiar verifica `index-v2.json`, `index-v1.json`, `entry.json` y que
-`entry.jar` contenga el `entry.json` servido. El destino también puede venir de
-`deploy_destination` en `config.yml`.
+Before copying it validates `index-v2.json`, `index-v1.json`, `entry.json` and
+that `entry.jar` contains the served `entry.json`. The destination can also be
+set with `deploy_destination` in `config.yml`.
 
-## CLI `fdroidserver server`
-
-Sirve el repositorio por HTTP con health check:
+### `fdroidserver server`
 
 ```sh
 fdroidserver server --repo repo --bind 127.0.0.1:8080
 ```
 
-- `GET /health`: `200 {"status":"ok","packages":N}` o `503` si el índice, el
-  `entry.json` o el `entry.jar` no son válidos.
-- Sirve `index-v2.json`, `index-v1.json`, `entry.jar`, APK, diffs e iconos.
-- `Cache-Control: no-cache` para índices/entry y `immutable` para APK, diffs e
-  iconos.
-- `Content-Type` correcto y `X-Content-Type-Options: nosniff`.
-- Bloquea path traversal fuera del directorio configurado.
+- `GET /health` returns `200 {"status":"ok","packages":N}` or `503` when the
+  index, `entry.json` or `entry.jar` are invalid.
+- Serves indexes, `entry.jar`, APKs, diffs and icons.
+- `Cache-Control: no-cache` for indexes/entry, `immutable` for APK/diffs/icons.
+- Correct `Content-Type` and `X-Content-Type-Options: nosniff`.
+- Blocks path traversal outside the configured directory.
 
-## CLI `fdroidserver verify`
-
-Comprueba la integridad del repositorio publicado:
+### `fdroidserver verify`
 
 ```sh
 fdroidserver verify --repo repo
 ```
 
-- Valida `index-v2.json`, `index-v1.json` y `entry.json`.
-- Comprueba que `entry.json` referencia el hash y tamaño reales del índice.
-- Verifica hash y tamaño de cada APK, icono, captura y diff referenciado.
-- Comprueba que `entry.jar` contiene exactamente el `entry.json` servido.
-- Falla con un mensaje concreto si falta un fichero o no coincide.
+Checks `index-v2.json`, `index-v1.json` and `entry.json`, the entry/index hash
+and size, the hash and size of every referenced APK/icon/screenshot/diff, and
+that `entry.jar` contains exactly the served `entry.json`.
 
-## CLI `fdroidserver search` y `lint`
+### `fdroidserver search` and `fdroidserver lint`
 
 ```sh
 fdroidserver search NeoLists --repo repo
@@ -121,47 +118,56 @@ fdroidserver search lists --repo repo --json --limit 5
 fdroidserver lint --metadata metadata --repo repo --strict
 ```
 
-`search` consulta `index-v2.json` por package, nombre, resumen, descripción y
-categorías, en cualquier locale. `lint` valida YAML de metadatos (campos
-obligatorios, categorías, `Builds.versionCode`/`build`), avisa de metadatos sin
-paquete en el índice o paquetes sin metadata y falla con `--strict` si hay
-warnings.
+`search` queries `index-v2.json` by package, name, summary, description and
+categories in any locale. `lint` validates metadata YAML (required fields,
+categories, `Builds.versionCode`/`build`), warns about metadata/index mismatches
+and fails on warnings with `--strict`.
 
-## Uso como librería
-
-```rust
-use fdroidserver_repo::{SourceRepository, build_repository_spec, materialize};
-
-let spec = build_repository_spec(&source)?;
-materialize(spec, &blobs, Path::new("repo"), &signer)?;
-```
-
-`blobs` es un `BTreeMap<sha256, bytes>` con los APK, iconos y capturas. La
-publicación se construye en un directorio temporal, se firma, se verifica y se
-intercambia atómicamente con el repositorio vivo.
-
-## Firmador aislado
-
-El servidor no necesita el keystore: habla con `fdroidserver-signer` por un
-socket Unix.
+### `fdroidserver signindex`
 
 ```sh
-NEOSTORE_SIGNER_SOCKET=/run/neostore/signer.sock \
-NEOSTORE_REPO_KEYSTORE=/ruta/repo-signing.p12 \
-NEOSTORE_REPO_STOREPASS=... \
-NEOSTORE_REPO_KEY_ALIAS=... \
-NEOSTORE_APKSIGNER=/ruta/apksigner \
+FDROIDSERVER_REPO_KEYSTORE=repo.p12 \
+FDROIDSERVER_REPO_STOREPASS=... \
+fdroidserver signindex --repo repo
+```
+
+Creates and signs `entry.jar` from the existing `entry.json`, verifies the JAR
+contents, writes `fingerprint.txt` and prints the SHA-256 certificate
+fingerprint. Options: `--key-alias`, `--apksigner`, `--keytool`.
+
+## Environment variables
+
+All variables use the `FDROIDSERVER_` prefix:
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `FDROIDSERVER_AAPT2` | update, build, install | `aapt2` path |
+| `FDROIDSERVER_APKSIGNER` | update, build, install, signindex | `apksigner` path |
+| `FDROIDSERVER_KEYTOOL` | signindex | `keytool` path |
+| `FDROIDSERVER_REPO_KEYSTORE` | signer, signindex | PKCS#12 keystore |
+| `FDROIDSERVER_REPO_STOREPASS` | signer, signindex | keystore password |
+| `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex | key alias |
+| `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
+| `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
+| `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
+| `FDROIDSERVER_BWRAP` | apk | bubblewrap path |
+| `FDROIDSERVER_TEST_*` | tests | fixtures and tool paths |
+
+## Isolated signer
+
+The server does not need the keystore when a signer socket is configured:
+
+```sh
+FDROIDSERVER_SIGNER_SOCKET=/run/fdroidserver/signer.sock \
+FDROIDSERVER_REPO_KEYSTORE=/path/repo-signing.p12 \
+FDROIDSERVER_REPO_STOREPASS=... \
+FDROIDSERVER_REPO_KEY_ALIAS=... \
+FDROIDSERVER_APKSIGNER=/path/apksigner \
 cargo run -p fdroidserver-signer
 ```
 
-El firmador se niega a arrancar con `NEOSTORE_DATABASE_URL`, no abre puertos TCP
-y crea el socket con permisos `0600`.
-
-## Requisitos
-
-- `apksigner` y `keytool` para firmar y verificar `entry.jar`.
-- `aapt2`/`apksigner` no son necesarios para materializar si los APK ya vienen
-  verificados.
+The signer refuses to start with `FDROIDSERVER_DATABASE_URL`, opens no TCP
+listener and creates the socket with `0600` permissions.
 
 ## Tests
 
@@ -171,37 +177,36 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
-Los tests de firma real y de oráculo se omiten si no se configuran:
+Real-signature and oracle tests are skipped unless configured:
 
 ```sh
-NEOSTORE_TEST_KEYSTORE=... \
-NEOSTORE_TEST_STOREPASS=... \
-NEOSTORE_TEST_KEY_ALIAS=... \
-NEOSTORE_APKSIGNER=... NEOSTORE_KEYTOOL=... \
-NEOSTORE_TEST_APK=... \
-NEOSTORE_TEST_ORACLE_V1=/ruta/index-v1.json \
+FDROIDSERVER_TEST_KEYSTORE=... \
+FDROIDSERVER_TEST_STOREPASS=... \
+FDROIDSERVER_TEST_KEY_ALIAS=... \
+FDROIDSERVER_APKSIGNER=... FDROIDSERVER_KEYTOOL=... \
+FDROIDSERVER_TEST_APK=... \
+FDROIDSERVER_TEST_ORACLE_V1=/path/index-v1.json \
+FDROIDSERVER_TEST_JAVAC=/path/javac \
 cargo test --workspace
 ```
 
-## Estado y límites
+## Coverage
 
-- `index-v2`: completo (paquetes, versiones, assets, canales, diffs).
-- `index-v1.json`: generado; falta `index-v1.jar` firmado y matriz con clientes
-  anteriores a F-Droid 1.16.
-- Firma: `entry.jar` con `apksigner` v1 y verificación con `keytool`.
-- Snapshot: directorio inmutable + swap atómico y health check.
-- `fdroid update` (índices desde APK + metadatos YAML): implementado.
-- `fdroid build` para recetas locales, `Repo`, `commit`, `subdir`, `srclibs` y
-  pasos shell: implementado sin buildserver aislado.
-- `fdroid install` vía adb con verificación del `versionCode` instalado:
-  implementado.
-- `fdroid deploy` con `rsync`, comprobación de integridad y `--dry-run`:
-  implementado.
-- `fdroid server` con health check, estáticos y cabeceras de caché: implementado.
-- `fdroid verify` de hashes, ficheros, diffs y `entry.jar`: implementado.
-- `fdroid search` y `fdroid lint` con tests de integración: implementados.
-- No incluye mirrors, `signindex` ni la CLI completa de `fdroidserver`.
+| Capability | Status |
+|---|---|
+| `update` (APK + metadata YAML) | Implemented |
+| `build` (local recipes, `Repo`, `srclibs`, shell steps) | Implemented without isolated buildserver |
+| `install` (adb) | Implemented |
+| `deploy` (rsync) | Implemented |
+| `server` (HTTP + health) | Implemented |
+| `verify` (hashes, files, diffs, entry.jar) | Implemented |
+| `search`, `lint`, `signindex` | Implemented |
+| `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
+| `entry.jar` signing, snapshots, atomic swap | Implemented |
+| Mirrors, full fdroidserver CLI | Pending |
+| Isolated buildserver, HSM | Pending |
+| 100% Rust runtime | Pending ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)) |
 
-## Licencia
+## License
 
 MIT.

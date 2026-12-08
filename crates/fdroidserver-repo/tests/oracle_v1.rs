@@ -31,9 +31,10 @@ impl JarSigner for FakeSigner {
 
 #[test]
 fn index_v1_matches_fdroidserver() {
-    let (Some(oracle_path), Some(apk_path)) =
-        (env("NEOSTORE_TEST_ORACLE_V1"), env("NEOSTORE_TEST_APK"))
-    else {
+    let (Some(oracle_path), Some(apk_path)) = (
+        env("FDROIDSERVER_TEST_ORACLE_V1"),
+        env("FDROIDSERVER_TEST_APK"),
+    ) else {
         eprintln!("skipping: oracle or APK env is not set");
         return;
     };

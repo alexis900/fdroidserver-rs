@@ -13,16 +13,18 @@ use fdroidserver_repo::signer::serve_signer;
 use fdroidserver_repo::{CommandJarSigner, JarSigner};
 
 fn main() -> Result<()> {
-    if std::env::var_os("NEOSTORE_DATABASE_URL").is_some() {
-        bail!("fdroidserver-signer must not receive NEOSTORE_DATABASE_URL");
+    if std::env::var_os("FDROIDSERVER_DATABASE_URL").is_some() {
+        bail!("fdroidserver-signer must not receive FDROIDSERVER_DATABASE_URL");
     }
-    let socket = path("NEOSTORE_SIGNER_SOCKET").context("NEOSTORE_SIGNER_SOCKET is required")?;
-    let apksigner = path("NEOSTORE_APKSIGNER").unwrap_or_else(|| PathBuf::from("apksigner"));
-    let keystore = path("NEOSTORE_REPO_KEYSTORE").context("NEOSTORE_REPO_KEYSTORE is required")?;
-    let storepass =
-        std::env::var("NEOSTORE_REPO_STOREPASS").context("NEOSTORE_REPO_STOREPASS is required")?;
-    let key_alias =
-        std::env::var("NEOSTORE_REPO_KEY_ALIAS").unwrap_or_else(|_| "fdroidserver-rs".to_owned());
+    let socket =
+        path("FDROIDSERVER_SIGNER_SOCKET").context("FDROIDSERVER_SIGNER_SOCKET is required")?;
+    let apksigner = path("FDROIDSERVER_APKSIGNER").unwrap_or_else(|| PathBuf::from("apksigner"));
+    let keystore =
+        path("FDROIDSERVER_REPO_KEYSTORE").context("FDROIDSERVER_REPO_KEYSTORE is required")?;
+    let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
+        .context("FDROIDSERVER_REPO_STOREPASS is required")?;
+    let key_alias = std::env::var("FDROIDSERVER_REPO_KEY_ALIAS")
+        .unwrap_or_else(|_| "fdroidserver-rs".to_owned());
 
     if let Ok(metadata) = std::fs::symlink_metadata(&socket) {
         if metadata.file_type().is_socket() {

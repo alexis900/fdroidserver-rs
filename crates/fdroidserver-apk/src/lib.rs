@@ -66,11 +66,11 @@ enum Sandbox {
 
 impl Sandbox {
     fn from_env() -> Self {
-        let mode = std::env::var("NEOSTORE_APK_SANDBOX").unwrap_or_default();
+        let mode = std::env::var("FDROIDSERVER_APK_SANDBOX").unwrap_or_default();
         if matches!(mode.as_str(), "off" | "none" | "0") {
             return Self::None;
         }
-        let bwrap = std::env::var_os("NEOSTORE_BWRAP")
+        let bwrap = std::env::var_os("FDROIDSERVER_BWRAP")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("bwrap"));
         Self::Bwrap(resolve_tool(bwrap))

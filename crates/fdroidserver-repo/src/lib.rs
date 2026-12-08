@@ -649,6 +649,17 @@ fn make_entry_jar(path: &Path, entry_bytes: &[u8]) -> Result<(), RepoError> {
     Ok(())
 }
 
+/// Creates `entry.jar` containing exactly `entry.json` and signs it.
+pub fn sign_entry_jar(
+    jar: &Path,
+    entry_bytes: &[u8],
+    signer: &dyn JarSigner,
+) -> Result<(), RepoError> {
+    make_entry_jar(jar, entry_bytes)?;
+    signer.sign(jar)?;
+    verify_jar_contents(jar, entry_bytes)
+}
+
 pub fn verify_jar_contents(jar: &Path, expected: &[u8]) -> Result<(), RepoError> {
     let file = fs::File::open(jar)?;
     let mut archive = zip::ZipArchive::new(file)?;

@@ -4,12 +4,12 @@ use std::time::Duration;
 use fdroidserver_apk::{ApkVerifier, CommandApkVerifier};
 
 fn fixture() -> Option<PathBuf> {
-    std::env::var_os("NEOSTORE_TEST_APK").map(PathBuf::from)
+    std::env::var_os("FDROIDSERVER_TEST_APK").map(PathBuf::from)
 }
 
 fn verifier() -> Option<CommandApkVerifier> {
-    let aapt2 = std::env::var_os("NEOSTORE_AAPT2").map(PathBuf::from)?;
-    let apksigner = std::env::var_os("NEOSTORE_APKSIGNER").map(PathBuf::from)?;
+    let aapt2 = std::env::var_os("FDROIDSERVER_AAPT2").map(PathBuf::from)?;
+    let apksigner = std::env::var_os("FDROIDSERVER_APKSIGNER").map(PathBuf::from)?;
     Some(CommandApkVerifier::new(
         aapt2,
         apksigner,
@@ -20,7 +20,9 @@ fn verifier() -> Option<CommandApkVerifier> {
 #[tokio::test]
 async fn verifies_a_real_signed_apk() {
     let (Some(apk), Some(verifier)) = (fixture(), verifier()) else {
-        eprintln!("skipping: NEOSTORE_TEST_APK, NEOSTORE_AAPT2 or NEOSTORE_APKSIGNER is not set");
+        eprintln!(
+            "skipping: FDROIDSERVER_TEST_APK, FDROIDSERVER_AAPT2 or FDROIDSERVER_APKSIGNER is not set"
+        );
         return;
     };
     let report = verifier.verify(&apk).await.unwrap();
@@ -47,7 +49,9 @@ async fn verifies_a_real_signed_apk() {
 #[tokio::test]
 async fn rejects_a_tampered_apk() {
     let (Some(apk), Some(verifier)) = (fixture(), verifier()) else {
-        eprintln!("skipping: NEOSTORE_TEST_APK, NEOSTORE_AAPT2 or NEOSTORE_APKSIGNER is not set");
+        eprintln!(
+            "skipping: FDROIDSERVER_TEST_APK, FDROIDSERVER_AAPT2 or FDROIDSERVER_APKSIGNER is not set"
+        );
         return;
     };
     let mut bytes = tokio::fs::read(&apk).await.unwrap();

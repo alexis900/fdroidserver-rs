@@ -9,9 +9,9 @@ fn env(key: &str) -> Option<String> {
 #[test]
 fn deploy_copies_repository_and_requires_a_valid_snapshot() {
     let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("NEOSTORE_TEST_APK"),
-        env("NEOSTORE_AAPT2"),
-        env("NEOSTORE_APKSIGNER"),
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
     ) else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;

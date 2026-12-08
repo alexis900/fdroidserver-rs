@@ -13,8 +13,9 @@ use clap::{Parser, Subcommand};
 use fdroidserver_apk::{ApkReport, ApkVerifier, CommandApkVerifier};
 use fdroidserver_index::{entry_for, serialize_entry, serialize_index, serialize_index_v1};
 use fdroidserver_repo::{
-    SourceApplication, SourceCategory, SourceChannel, SourceLocalization, SourcePermission,
-    SourceRelease, SourceRepository, build_repository_spec,
+    CommandJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
+    SourcePermission, SourceRelease, SourceRepository, build_repository_spec, keytool_fingerprint,
+    sign_entry_jar,
 };
 use serde::Deserialize;
 
@@ -43,6 +44,9 @@ enum Command {
     Search(SearchArgs),
     /// Lint metadata YAML files and their relation to the index.
     Lint(LintArgs),
+    /// Sign an existing entry.json into entry.jar.
+    #[command(name = "signindex")]
+    SignIndex(SignIndexArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -60,9 +64,9 @@ struct UpdateArgs {
     description: Option<String>,
     #[arg(long)]
     timestamp: Option<i64>,
-    #[arg(long, env = "NEOSTORE_AAPT2", default_value = "aapt2")]
+    #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
-    #[arg(long, env = "NEOSTORE_APKSIGNER", default_value = "apksigner")]
+    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
     apksigner: PathBuf,
 }
 
@@ -82,9 +86,9 @@ struct BuildArgs {
     /// Build entry by versionCode; defaults to the last one.
     #[arg(long)]
     version_code: Option<i64>,
-    #[arg(long, env = "NEOSTORE_AAPT2", default_value = "aapt2")]
+    #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
-    #[arg(long, env = "NEOSTORE_APKSIGNER", default_value = "apksigner")]
+    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
     apksigner: PathBuf,
 }
 
@@ -135,9 +139,9 @@ struct InstallArgs {
     device: Option<String>,
     #[arg(long, env = "ADB", default_value = "adb")]
     adb: PathBuf,
-    #[arg(long, env = "NEOSTORE_AAPT2", default_value = "aapt2")]
+    #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
-    #[arg(long, env = "NEOSTORE_APKSIGNER", default_value = "apksigner")]
+    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
     apksigner: PathBuf,
 }
 
@@ -192,6 +196,26 @@ struct LintArgs {
     repo: PathBuf,
     #[arg(long)]
     strict: bool,
+}
+
+#[derive(Debug, Parser)]
+struct SignIndexArgs {
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long, env = "FDROIDSERVER_REPO_KEYSTORE")]
+    keystore: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_STOREPASS")]
+    storepass: Option<String>,
+    #[arg(
+        long,
+        env = "FDROIDSERVER_REPO_KEY_ALIAS",
+        default_value = "fdroidserver-rs"
+    )]
+    key_alias: String,
+    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
+    apksigner: PathBuf,
+    #[arg(long, env = "FDROIDSERVER_KEYTOOL", default_value = "keytool")]
+    keytool: PathBuf,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -263,7 +287,36 @@ async fn main() -> Result<()> {
         Command::Verify(args) => verify(args),
         Command::Search(args) => search(args),
         Command::Lint(args) => lint(args),
+        Command::SignIndex(args) => signindex(args),
     }
+}
+
+fn signindex(args: SignIndexArgs) -> Result<()> {
+    let entry_bytes = std::fs::read(args.repo.join("entry.json")).context("reading entry.json")?;
+    let entry: fdroidserver_index::Entry =
+        serde_json::from_slice(&entry_bytes).context("parsing entry.json")?;
+    let index = std::fs::read(args.repo.join("index-v2.json")).context("reading index-v2.json")?;
+    if entry.index.sha256 != sha256_hex(&index) {
+        bail!("entry.json does not match index-v2.json");
+    }
+    let keystore = args.keystore.context("--keystore is required")?;
+    let storepass = args.storepass.context("--storepass is required")?;
+    let signer = CommandJarSigner {
+        apksigner: absolute_tool(&args.apksigner).into(),
+        keystore,
+        storepass,
+        key_alias: args.key_alias,
+    };
+    let jar = args.repo.join("entry.jar");
+    sign_entry_jar(&jar, &entry_bytes, &signer).context("signing entry.jar")?;
+    let fingerprint =
+        keytool_fingerprint(&args.keytool, &jar).context("reading entry.jar fingerprint")?;
+    std::fs::write(
+        args.repo.join("fingerprint.txt"),
+        format!("{fingerprint}\n"),
+    )?;
+    println!("signed {} fingerprint={fingerprint}", jar.display());
+    Ok(())
 }
 
 fn search(args: SearchArgs) -> Result<()> {

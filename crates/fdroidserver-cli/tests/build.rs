@@ -8,7 +8,7 @@ fn env(key: &str) -> Option<String> {
 }
 
 fn javac_dir() -> Option<PathBuf> {
-    env("NEOSTORE_TEST_JAVAC")
+    env("FDROIDSERVER_TEST_JAVAC")
         .map(PathBuf::from)?
         .parent()
         .map(Path::to_path_buf)
@@ -17,11 +17,11 @@ fn javac_dir() -> Option<PathBuf> {
 #[test]
 fn build_compiles_a_local_recipe_and_update_indexes_it() {
     let (Some(aapt2), Some(apksigner), Some(javac_dir)) = (
-        env("NEOSTORE_AAPT2"),
-        env("NEOSTORE_APKSIGNER"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
         javac_dir(),
     ) else {
-        eprintln!("skipping: AAPT2, apksigner or NEOSTORE_TEST_JAVAC is not set");
+        eprintln!("skipping: AAPT2, apksigner or FDROIDSERVER_TEST_JAVAC is not set");
         return;
     };
     let keytool = javac_dir.join("keytool");

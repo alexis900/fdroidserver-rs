@@ -14,9 +14,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn update_generates_indexes_from_apk_and_metadata() {
     let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("NEOSTORE_TEST_APK"),
-        env("NEOSTORE_AAPT2"),
-        env("NEOSTORE_APKSIGNER"),
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
     ) else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
