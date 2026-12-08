@@ -87,6 +87,23 @@ Extra read-only or writable paths can be granted with
 `FDROIDSERVER_BUILD_ALLOW` and `FDROIDSERVER_BUILD_ALLOW_RW`
 (colon-separated).
 
+### `fdroidserver publish`
+
+Signs APKs from `unsigned/` with the repository key (Rust) and places them in
+`repo/`, like `fdroid publish`:
+
+```sh
+fdroidserver publish --unsigned unsigned --repo repo \
+  --keystore repo-signing.p12 --storepass "$STOREPASS" --key-alias repo
+```
+
+A PEM pair (`--key`/`--cert`) is also accepted. Each APK is parsed natively, its
+package must exist in `metadata/`, and `Builds` must contain the matching
+`versionCode`. The signed APK is verified in Rust (v1/v2/v3) and its signer
+SHA-256 must equal the configured certificate before it is moved. An optional
+`<name>_src.tar.gz` is copied next to the APK. `APPID` or `APPID:VERCODE`
+filters the batch, and `--error-on-failed` makes any failure exit non-zero.
+
 ### `fdroidserver install`
 
 ```sh
@@ -198,11 +215,11 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_AAPT2` | update, build, install | Deprecated: manifests are parsed natively |
 | `FDROIDSERVER_APKSIGNER` | update, build, install, signindex | `apksigner` path |
 | `FDROIDSERVER_KEYTOOL` | signindex | `keytool` path |
-| `FDROIDSERVER_REPO_KEYSTORE` | signer, signindex | PKCS#12 keystore |
-| `FDROIDSERVER_REPO_STOREPASS` | signer, signindex | keystore password |
-| `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex | key alias |
-| `FDROIDSERVER_REPO_KEY` | signer, signindex | PKCS#8 PEM private key (Rust signing) |
-| `FDROIDSERVER_REPO_CERT` | signer, signindex | PEM certificate (Rust signing) |
+| `FDROIDSERVER_REPO_KEYSTORE` | signer, signindex, publish | PKCS#12 keystore |
+| `FDROIDSERVER_REPO_STOREPASS` | signer, signindex, publish | keystore password |
+| `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex, publish | key alias |
+| `FDROIDSERVER_REPO_KEY` | signer, signindex, publish | PKCS#8 PEM private key (Rust signing) |
+| `FDROIDSERVER_REPO_CERT` | signer, signindex, publish | PEM certificate (Rust signing) |
 | `FDROIDSERVER_HSM_MODULE` | signer, signindex | PKCS#11 module (.so) |
 | `FDROIDSERVER_HSM_TOKEN` | signer, signindex | token label |
 | `FDROIDSERVER_HSM_PIN` | signer, signindex | user PIN |
@@ -260,6 +277,7 @@ cargo test --workspace
 |---|---|
 | `update` (APK + metadata YAML) | Implemented |
 | `build` (local recipes, `Repo`, `srclibs`, shell steps) | Implemented |
+| `publish` (sign `unsigned/` into `repo/`) | Implemented |
 | Isolated buildserver (no network, read-only root, masked home) | Implemented with bubblewrap |
 | `install` (adb) | Implemented |
 | `deploy` (rsync) | Implemented |

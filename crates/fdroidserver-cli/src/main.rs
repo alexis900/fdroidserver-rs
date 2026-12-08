@@ -33,6 +33,8 @@ enum Command {
     Update(UpdateArgs),
     /// Build a local recipe from metadata YAML and copy the APK to repo/.
     Build(BuildArgs),
+    /// Sign APKs from unsigned/ with the repository key and place them in repo/.
+    Publish(PublishArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -103,6 +105,37 @@ struct BuildArgs {
     /// bubblewrap binary used by the build sandbox.
     #[arg(long, env = "FDROIDSERVER_BWRAP")]
     bwrap: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct PublishArgs {
+    /// Application ID, optionally APPID:VERCODE.
+    appid: Option<String>,
+    #[arg(long, default_value = "unsigned")]
+    unsigned: PathBuf,
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    #[arg(long, env = "FDROIDSERVER_REPO_KEY")]
+    key: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
+    cert: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_KEYSTORE")]
+    keystore: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_REPO_STOREPASS")]
+    storepass: Option<String>,
+    #[arg(
+        long,
+        env = "FDROIDSERVER_REPO_KEY_ALIAS",
+        default_value = "fdroidserver-rs"
+    )]
+    key_alias: String,
+    #[arg(long, default_value_t = 26)]
+    min_sdk: u32,
+    /// Exit non-zero when any APK fails to sign or verify.
+    #[arg(long)]
+    error_on_failed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,6 +372,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Update(args) => update(args).await,
         Command::Build(args) => build(args).await,
+        Command::Publish(args) => publish(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -1266,6 +1300,190 @@ async fn build(args: BuildArgs) -> Result<()> {
         destination.display()
     );
     Ok(())
+}
+
+fn publish(args: PublishArgs) -> Result<()> {
+    let (key_pem, cert_pem) = load_signing_identity(
+        args.key.as_deref(),
+        args.cert.as_deref(),
+        args.keystore.as_deref(),
+        args.storepass.as_deref(),
+    )?;
+    let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    std::fs::create_dir_all(&args.repo)?;
+
+    let (filter_app, filter_code) = match &args.appid {
+        Some(value) => match value.split_once(':') {
+            Some((app, code)) => (
+                Some(app.to_owned()),
+                Some(code.parse::<i64>().context("parsing APPID:VERCODE")?),
+            ),
+            None => (Some(value.clone()), None),
+        },
+        None => (None, None),
+    };
+
+    let mut apks = Vec::new();
+    if args.unsigned.is_dir() {
+        for entry in std::fs::read_dir(&args.unsigned)
+            .with_context(|| format!("reading {}", args.unsigned.display()))?
+        {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "apk") {
+                apks.push(path);
+            }
+        }
+    } else {
+        bail!("{} does not exist", args.unsigned.display());
+    }
+    apks.sort();
+    if apks.is_empty() {
+        println!("no APKs in {}", args.unsigned.display());
+        return Ok(());
+    }
+
+    let mut failures = Vec::new();
+    for path in apks {
+        let info = match fdroidserver_apk::manifest::parse_apk(&path) {
+            Ok(info) => info,
+            Err(error) => {
+                eprintln!("{}: invalid APK: {error}", path.display());
+                failures.push(path);
+                continue;
+            }
+        };
+        if let Some(app) = &filter_app
+            && &info.package_name != app
+        {
+            continue;
+        }
+        if let Some(code) = filter_code
+            && info.version_code != code
+        {
+            continue;
+        }
+        match publish_one(&args, &path, &info, &key_pem, &cert_pem, &fingerprint) {
+            Ok(target) => println!(
+                "published {} {} ({}) -> {}",
+                info.package_name,
+                info.version_name,
+                info.version_code,
+                target.display()
+            ),
+            Err(error) => {
+                eprintln!("{}: {error:#}", path.display());
+                failures.push(path);
+            }
+        }
+    }
+    if !failures.is_empty() {
+        eprintln!("{} APK(s) failed to publish", failures.len());
+        if args.error_on_failed {
+            bail!("{} APK(s) failed to publish", failures.len());
+        }
+    }
+    Ok(())
+}
+
+fn publish_one(
+    args: &PublishArgs,
+    path: &Path,
+    info: &fdroidserver_apk::manifest::ManifestInfo,
+    key_pem: &str,
+    cert_pem: &str,
+    fingerprint: &str,
+) -> Result<PathBuf> {
+    let metadata_path = args.metadata.join(format!("{}.yml", info.package_name));
+    if !metadata_path.is_file() {
+        bail!(
+            "unexpected package {}: {} is missing",
+            info.package_name,
+            metadata_path.display()
+        );
+    }
+    let metadata: BuildMetadata = serde_yaml::from_str(
+        &std::fs::read_to_string(&metadata_path)
+            .with_context(|| format!("reading {}", metadata_path.display()))?,
+    )
+    .with_context(|| format!("parsing {}", metadata_path.display()))?;
+    if !metadata
+        .builds
+        .iter()
+        .any(|build| build.version_code == info.version_code)
+    {
+        bail!(
+            "{} has no Builds entry with versionCode {}",
+            metadata_path.display(),
+            info.version_code
+        );
+    }
+    let name = path
+        .file_name()
+        .context("unsigned APK has no file name")?
+        .to_string_lossy()
+        .into_owned();
+    let target = args.repo.join(&name);
+    if target.exists() {
+        bail!("{} already exists in {}", name, args.repo.display());
+    }
+    let temporary = args.repo.join(format!(".{name}.tmp"));
+    apksigner_rs::sign::sign_apk_v1_v2_v3(
+        path,
+        &temporary,
+        key_pem,
+        cert_pem,
+        &args.key_alias,
+        args.min_sdk,
+    )
+    .with_context(|| format!("signing {}", path.display()))?;
+    let verified = apksigner_rs::verify_apk_signature(&temporary);
+    let verified = match verified {
+        Ok(signature) => signature,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            bail!("signed APK failed verification: {error}");
+        }
+    };
+    if verified.signer_sha256 != fingerprint {
+        let _ = std::fs::remove_file(&temporary);
+        bail!(
+            "signed APK signer {} does not match key {}",
+            verified.signer_sha256,
+            fingerprint
+        );
+    }
+    std::fs::rename(&temporary, &target)
+        .with_context(|| format!("moving signed APK to {}", target.display()))?;
+    let stem = name.trim_end_matches(".apk");
+    let tarball = args.unsigned.join(format!("{stem}_src.tar.gz"));
+    if tarball.is_file() {
+        std::fs::copy(&tarball, args.repo.join(format!("{stem}_src.tar.gz")))?;
+    }
+    Ok(target)
+}
+
+fn load_signing_identity(
+    key: Option<&Path>,
+    cert: Option<&Path>,
+    keystore: Option<&Path>,
+    storepass: Option<&str>,
+) -> Result<(String, String)> {
+    if let (Some(key), Some(cert)) = (key, cert) {
+        let key_pem =
+            std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
+        let cert_pem =
+            std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
+        return Ok((key_pem, cert_pem));
+    }
+    let keystore = keystore.context("--keystore or --key/--cert is required")?;
+    let storepass = storepass.context("--storepass is required")?;
+    let identity = apksigner_rs::pkcs12::load_pkcs12(
+        &std::fs::read(keystore).with_context(|| format!("reading {}", keystore.display()))?,
+        storepass,
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    Ok((identity.key_pem(), identity.cert_pem()))
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {
