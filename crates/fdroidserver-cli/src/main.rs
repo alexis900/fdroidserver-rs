@@ -167,11 +167,16 @@ struct InstallArgs {
 struct DeployArgs {
     #[arg(long, default_value = "repo")]
     repo: PathBuf,
-    /// Local path or rsync destination (user@host:/path). Overrides config.yml.
-    #[arg(long)]
-    destination: Option<String>,
+    /// Local path or rsync destination (user@host:/path). Repeatable.
+    #[arg(long = "destination")]
+    destinations: Vec<String>,
     #[arg(long)]
     dry_run: bool,
+    /// Probe every mirror in index-v2.json after deploying.
+    #[arg(long)]
+    check_mirrors: bool,
+    #[arg(long, env = "FDROIDSERVER_MIRROR_TIMEOUT", default_value_t = 10)]
+    mirror_timeout: u64,
     #[arg(long, env = "RSYNC", default_value = "rsync")]
     rsync: PathBuf,
 }
@@ -182,11 +187,14 @@ struct ServerArgs {
     repo: PathBuf,
     #[arg(long, default_value = "127.0.0.1:8080")]
     bind: String,
+    #[arg(long, env = "FDROIDSERVER_MIRROR_TIMEOUT", default_value_t = 10)]
+    mirror_timeout: u64,
 }
 
 #[derive(Clone)]
 struct ServerState {
     repo: PathBuf,
+    mirror_timeout: Duration,
 }
 
 #[derive(Debug, Parser)]
@@ -271,6 +279,8 @@ struct Config {
     repo_description: Option<String>,
     deploy_destination: Option<String>,
     #[serde(default)]
+    deploy_destinations: Vec<String>,
+    #[serde(default)]
     mirrors: Vec<String>,
 }
 
@@ -330,7 +340,7 @@ async fn main() -> Result<()> {
         Command::Update(args) => update(args).await,
         Command::Build(args) => build(args).await,
         Command::Install(args) => install(args).await,
-        Command::Deploy(args) => deploy(args),
+        Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
         Command::Verify(args) => verify(args),
         Command::Search(args) => search(args),
@@ -713,9 +723,13 @@ async fn serve(args: ServerArgs) -> Result<()> {
         .repo
         .canonicalize()
         .with_context(|| format!("resolving {}", args.repo.display()))?;
-    let state = ServerState { repo };
+    let state = ServerState {
+        repo,
+        mirror_timeout: Duration::from_secs(args.mirror_timeout),
+    };
     let app = axum::Router::new()
         .route("/health", axum::routing::get(health))
+        .route("/health/mirrors", axum::routing::get(mirror_health))
         .route("/", axum::routing::get(static_root))
         .route("/{*path}", axum::routing::get(static_file))
         .with_state(state);
@@ -754,6 +768,56 @@ async fn health(
         )
             .into_response(),
     }
+}
+
+async fn mirror_health(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+) -> axum::response::Response {
+    let mirrors = match fdroidserver_mirror::configured_mirrors(&state.repo) {
+        Ok(mirrors) => mirrors,
+        Err(error) => {
+            return (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({"status": "invalid", "error": error.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if mirrors.is_empty() {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"status": "invalid", "error": "no mirrors configured"})),
+        )
+            .into_response();
+    }
+    let statuses = fdroidserver_mirror::check_mirrors(&mirrors, state.mirror_timeout).await;
+    let healthy = statuses.iter().all(|status| status.healthy);
+    let mirrors: Vec<serde_json::Value> = statuses
+        .iter()
+        .map(|status| {
+            serde_json::json!({
+                "url": status.url,
+                "healthy": status.healthy,
+                "httpStatus": status.http_status,
+                "packages": status.packages,
+                "error": status.error,
+                "elapsedMillis": status.elapsed_millis,
+            })
+        })
+        .collect();
+    let code = if healthy {
+        axum::http::StatusCode::OK
+    } else {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        axum::Json(serde_json::json!({
+            "status": if healthy { "ok" } else { "degraded" },
+            "mirrors": mirrors,
+        })),
+    )
+        .into_response()
 }
 
 async fn static_root(
@@ -820,38 +884,108 @@ fn content_type(path: &Path) -> String {
     value.to_owned()
 }
 
-fn deploy(args: DeployArgs) -> Result<()> {
+async fn deploy(args: DeployArgs) -> Result<()> {
     let config: Config = match std::fs::read_to_string("config.yml") {
         Ok(contents) => serde_yaml::from_str(&contents).context("parsing config.yml")?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(error) => return Err(error).context("reading config.yml"),
     };
-    let destination = args
-        .destination
-        .or(config.deploy_destination)
-        .context("--destination or config.yml deploy_destination is required")?;
+    let mut destinations = args.destinations.clone();
+    if destinations.is_empty() {
+        destinations = config.deploy_destinations.clone();
+    }
+    if destinations.is_empty() {
+        destinations.extend(config.deploy_destination.clone());
+    }
+    if destinations.is_empty() {
+        bail!("--destination or config.yml deploy_destinations is required");
+    }
     verify_repository(&args.repo)?;
 
+    let mut failures = Vec::new();
+    for destination in &destinations {
+        match deploy_one(&args, destination) {
+            Ok(()) => println!(
+                "deployed {} -> {}{}",
+                args.repo.display(),
+                destination,
+                if args.dry_run { " (dry-run)" } else { "" }
+            ),
+            Err(error) => {
+                eprintln!("deploy to {destination} failed: {error:#}");
+                failures.push(destination.clone());
+            }
+        }
+    }
+
+    if args.check_mirrors {
+        let mirrors = fdroidserver_mirror::configured_mirrors(&args.repo)?;
+        if mirrors.is_empty() {
+            bail!("index-v2.json has no mirrors to check");
+        }
+        let statuses = run_mirror_checks(&mirrors, Duration::from_secs(args.mirror_timeout)).await;
+        let unhealthy: Vec<&fdroidserver_mirror::MirrorStatus> =
+            statuses.iter().filter(|status| !status.healthy).collect();
+        if !unhealthy.is_empty() {
+            failures.push("mirror health".to_owned());
+        }
+    }
+
+    if !failures.is_empty() {
+        bail!("deploy finished with failures: {}", failures.join(", "));
+    }
+    Ok(())
+}
+
+fn deploy_one(args: &DeployArgs, destination: &str) -> Result<()> {
     let source = format!("{}/", args.repo.display());
     let mut command = std::process::Command::new(&args.rsync);
     command.args(["-a", "--delete", "--itemize-changes"]);
     if args.dry_run {
         command.arg("--dry-run");
     }
-    command.arg(&source).arg(&destination);
+    command.arg(&source).arg(destination);
     let status = command
         .status()
         .with_context(|| format!("running {}", args.rsync.display()))?;
     if !status.success() {
         bail!("rsync failed with {status}");
     }
-    println!(
-        "deployed {} -> {}{}",
-        args.repo.display(),
-        destination,
-        if args.dry_run { " (dry-run)" } else { "" }
-    );
+    if !args.dry_run && is_local_destination(destination) {
+        verify_repository(Path::new(destination))
+            .with_context(|| format!("verifying deployed copy at {destination}"))?;
+    }
     Ok(())
+}
+
+fn is_local_destination(destination: &str) -> bool {
+    (!destination.starts_with("rsync://") && !destination.contains(':'))
+        || destination.starts_with('/')
+}
+
+async fn run_mirror_checks(
+    mirrors: &[String],
+    timeout: Duration,
+) -> Vec<fdroidserver_mirror::MirrorStatus> {
+    let statuses = fdroidserver_mirror::check_mirrors(mirrors, timeout).await;
+    for status in &statuses {
+        match &status.error {
+            Some(error) => println!(
+                "mirror {} {} ({} ms): {error}",
+                status.label(),
+                status.url,
+                status.elapsed_millis
+            ),
+            None => println!(
+                "mirror {} {} ({} packages, {} ms)",
+                status.label(),
+                status.url,
+                status.packages.unwrap_or(0),
+                status.elapsed_millis
+            ),
+        }
+    }
+    statuses
 }
 
 fn verify_repository(repo: &Path) -> Result<()> {
@@ -1316,6 +1450,7 @@ async fn update(args: UpdateArgs) -> Result<()> {
         app.releases.push(release);
     }
 
+    let primary_address = address.trim().trim_end_matches('/').to_owned();
     let source = SourceRepository {
         name,
         description,
@@ -1325,6 +1460,10 @@ async fn update(args: UpdateArgs) -> Result<()> {
             .mirrors
             .into_iter()
             .chain(args.mirrors)
+            .map(|url| url.trim().trim_end_matches('/').to_owned())
+            .filter(|url| !url.is_empty() && url != &primary_address)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .map(|url| MirrorV2 {
                 url,
                 country_code: None,

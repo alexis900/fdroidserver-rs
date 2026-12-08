@@ -19,6 +19,7 @@ fdroidserver-adb = { path = "../fdroidserver-adb" }
 fdroidserver-apk = { path = "../fdroidserver-apk" }
 fdroidserver-build = { path = "../fdroidserver-build" }
 fdroidserver-index = { path = "../fdroidserver-index" }
+fdroidserver-mirror = { path = "../fdroidserver-mirror" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
 serde.workspace = true
 serde_json.workspace = true

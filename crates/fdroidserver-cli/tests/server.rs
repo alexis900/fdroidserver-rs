@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,52 @@ fn http_get(port: u16, path: &str) -> (u16, String) {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     (status, response)
+}
+
+fn spawn_file_server(path: PathBuf) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0u8; 1024];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]);
+            let request_path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            if request_path.ends_with("index-v2.json") {
+                let body = std::fs::read(&path).unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(&body);
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+    });
+    port
+}
+
+fn spawn_404_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    port
 }
 
 fn wait_for_server(port: u16) {
@@ -66,6 +113,9 @@ fn server_serves_repository_and_reports_health() {
         "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
     )
     .unwrap();
+    let mirror = spawn_file_server(repo.join("index-v2.json"));
+    let broken = spawn_404_server();
+    let mirror_address = format!("http://127.0.0.1:{mirror}");
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
             "update",
@@ -74,7 +124,9 @@ fn server_serves_repository_and_reports_health() {
             "--metadata",
             metadata.to_str().unwrap(),
             "--address",
-            "https://example.org/fdroid/repo",
+            &mirror_address,
+            "--mirror",
+            &format!("http://127.0.0.1:{broken}"),
             "--aapt2",
             &aapt2,
             "--apksigner",
@@ -120,6 +172,25 @@ fn server_serves_repository_and_reports_health() {
     let (status, body) = http_get(port, "/health");
     assert_eq!(status, 200);
     assert!(body.contains("\"status\":\"ok\""), "{body}");
+    assert!(body.contains("\"packages\":1"), "{body}");
+
+    let (status, body) = http_get(port, "/health/mirrors");
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("\"status\":\"degraded\""), "{body}");
+    assert!(body.contains("\"healthy\":false"), "{body}");
+
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("index-v2.json")).unwrap()).unwrap();
+    index["repo"]["mirrors"] = serde_json::json!([]);
+    std::fs::write(
+        repo.join("index-v2.json"),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
+    let (status, body) = http_get(port, "/health/mirrors");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"status\":\"ok\""), "{body}");
+    assert!(body.contains("\"healthy\":true"), "{body}");
     assert!(body.contains("\"packages\":1"), "{body}");
 
     let (status, body) = http_get(port, "/index-v2.json");

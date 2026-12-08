@@ -18,6 +18,7 @@ and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 | `fdroidserver-apk` | Native AndroidManifest/resources parsing, v2/v3 signature verification and a bubblewrap sandbox |
 | `fdroidserver-build` | Isolated build-server boundary: no network, read-only root, masked home and writable source/build directories |
 | [apksigner-rs](https://github.com/alexis900/apksigner-rs) | Native APK Signature Scheme v2/v3 verifier (external Rust crate) |
+| `fdroidserver-mirror` | Mirror discovery and concurrent `index-v2.json` health checks |
 | `fdroidserver-signer` | Isolated signing process over a Unix socket |
 | `fdroidserver-cli` | `fdroidserver` command-line tool |
 
@@ -99,16 +100,25 @@ available. No `adb` binary is required.
 
 ### `fdroidserver deploy`
 
-Publishes the repository with `rsync`:
+Publishes the repository with `rsync` to one or more destinations:
 
 ```sh
 fdroidserver deploy --repo repo --destination /var/www/fdroid/repo
-fdroidserver deploy --repo repo --destination user@host:/srv/fdroid/repo --dry-run
+fdroidserver deploy --repo repo \
+  --destination user@host:/srv/fdroid/repo \
+  --destination /srv/mirror-b \
+  --check-mirrors
 ```
 
-Before copying it validates `index-v2.json`, `index-v1.json`, `entry.json` and
-that `entry.jar` contains the served `entry.json`. The destination can also be
-set with `deploy_destination` in `config.yml`.
+Destinations can also come from `deploy_destinations` (list) or the legacy
+`deploy_destination` in `config.yml`. Every destination is attempted even if
+another fails; the command exits non-zero if any copy or check fails, and each
+local destination is re-validated after the copy.
+
+`--check-mirrors` probes `repo.address` plus every `repo.mirrors` entry from
+`index-v2.json` concurrently (`--mirror-timeout`, default 10 s). A mirror is
+healthy when `<url>/index-v2.json` returns a valid index with at least one
+package. Deployment and mirror checks therefore share the same result format.
 
 ### `fdroidserver server`
 
@@ -118,6 +128,9 @@ fdroidserver server --repo repo --bind 127.0.0.1:8080
 
 - `GET /health` returns `200 {"status":"ok","packages":N}` or `503` when the
   index, `entry.json` or `entry.jar` are invalid.
+- `GET /health/mirrors` probes `repo.address` and all `repo.mirrors` and returns
+  `200 {"status":"ok","mirrors":[...]}` or `503 {"status":"degraded",...}` with
+  per-mirror `httpStatus`, `packages`, `error` and `elapsedMillis`.
 - Serves indexes, `entry.jar`, APKs, diffs and icons.
 - `Cache-Control: no-cache` for indexes/entry, `immutable` for APK/diffs/icons.
 - Correct `Content-Type` and `X-Content-Type-Options: nosniff`.
@@ -196,6 +209,7 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_HSM_KEY` | signer, signindex | private key label |
 | `FDROIDSERVER_HSM_CERT` | signer, signindex | certificate PEM |
 | `FDROIDSERVER_ADB_SERVER` | install | ADB server address |
+| `FDROIDSERVER_MIRROR_TIMEOUT` | deploy, server | mirror probe timeout in seconds |
 | `FDROIDSERVER_SIGNER_SOCKET` | signer, server | Unix socket path |
 | `FDROIDSERVER_DATABASE_URL` | signer guard | refused by the signer |
 | `FDROIDSERVER_APK_SANDBOX` | apk | `off` disables bubblewrap |
@@ -254,7 +268,7 @@ cargo test --workspace
 | `search`, `lint`, `signindex` | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
-| Mirror health checks and multi-mirror deployment | Pending |
+| Mirror health checks and multi-mirror deployment | Implemented |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
 | AndroidManifest.xml parsing without `aapt2` | Implemented |
 | `resources.arsc` reference resolution (labels/icons) | Implemented |
@@ -264,7 +278,7 @@ cargo test --workspace
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
 | HSM/PKCS#11 signing in Rust | Implemented and tested with SoftHSM |
-| Mirrors, full fdroidserver CLI | Pending |
+| Full fdroidserver CLI parity | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
 
