@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use apksigner_rs::{NativeSignature, SignatureError, verify_apk_signature_bytes};
+use apksigner_rs::{SignatureError, verify_apk_signature_bytes};
+
+pub mod manifest;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -80,16 +82,16 @@ impl Sandbox {
 
 #[derive(Debug, Clone)]
 pub struct CommandApkVerifier {
-    aapt2: PathBuf,
     apksigner: PathBuf,
     timeout: Duration,
     sandbox: Sandbox,
 }
 
 impl CommandApkVerifier {
-    pub fn new(aapt2: PathBuf, apksigner: PathBuf, timeout: Duration) -> Self {
+    /// The first argument is kept for API compatibility; manifests are parsed
+    /// natively and `aapt2` is no longer executed.
+    pub fn new(_aapt2: PathBuf, apksigner: PathBuf, timeout: Duration) -> Self {
         Self {
-            aapt2: resolve_tool(aapt2),
             apksigner: resolve_tool(apksigner),
             timeout,
             sandbox: Sandbox::from_env(),
@@ -107,10 +109,16 @@ impl CommandApkVerifier {
     }
 
     pub async fn verify_path(&self, path: &Path) -> Result<ApkReport, ApkError> {
-        let badging = self.run(&self.aapt2, &["dump", "badging"], path).await?;
+        let info =
+            manifest::parse_apk(path).map_err(|error| ApkError::Invalid(error.to_string()))?;
         let bytes = std::fs::read(path)?;
         match verify_apk_signature_bytes(&bytes) {
-            Ok(native) => parse_report_native(&badging, &native),
+            Ok(native) => Ok(report_from_manifest(
+                info,
+                native.signer_sha256,
+                native.schemes,
+                native.has_multiple_signers,
+            )),
             Err(SignatureError::Unsupported(_)) => {
                 let signature = self
                     .run(
@@ -119,7 +127,8 @@ impl CommandApkVerifier {
                         path,
                     )
                     .await?;
-                parse_report(&badging, &signature)
+                let (signer, schemes) = parse_signature_text(&signature)?;
+                Ok(report_from_manifest(info, signer, schemes, false))
             }
             Err(error) => Err(ApkError::Invalid(error.to_string())),
         }
@@ -326,13 +335,67 @@ fn report(
     }
 }
 
-fn parse_report_native(badging: &str, signature: &NativeSignature) -> Result<ApkReport, ApkError> {
-    Ok(report(
-        parse_badging(badging)?,
-        signature.signer_sha256.clone(),
-        signature.schemes.clone(),
-        signature.has_multiple_signers,
-    ))
+fn report_from_manifest(
+    info: manifest::ManifestInfo,
+    signer_sha256: String,
+    signature_schemes: Vec<String>,
+    has_multiple_signers: bool,
+) -> ApkReport {
+    ApkReport {
+        package_name: info.package_name,
+        version_code: info.version_code,
+        version_name: info.version_name,
+        min_sdk: info.min_sdk,
+        target_sdk: info.target_sdk,
+        max_sdk: info.max_sdk,
+        signer_sha256,
+        has_multiple_signers,
+        permissions: info
+            .permissions
+            .into_iter()
+            .map(|permission| Permission {
+                name: permission.name,
+                max_sdk_version: permission.max_sdk_version,
+            })
+            .collect(),
+        permissions_sdk_23: info
+            .permissions_sdk_23
+            .into_iter()
+            .map(|permission| Permission {
+                name: permission.name,
+                max_sdk_version: permission.max_sdk_version,
+            })
+            .collect(),
+        features: info.features,
+        native_code: info.native_code,
+        signature_schemes,
+        verified_at: OffsetDateTime::now_utc(),
+    }
+}
+
+fn parse_signature_text(signature: &str) -> Result<(String, Vec<String>), ApkError> {
+    let signer = signature
+        .lines()
+        .find_map(|line| line.strip_prefix("Signer #1 certificate SHA-256 digest: "))
+        .map(str::trim)
+        .map(str::to_owned)
+        .ok_or_else(|| ApkError::Invalid("no signer certificate".to_owned()))?;
+    if signature.lines().any(|line| line.starts_with("Signer #2")) {
+        return Err(ApkError::Invalid("APK has multiple signers".to_owned()));
+    }
+    let mut schemes = Vec::new();
+    if signature.contains("Verified using v2 scheme (APK Signature Scheme v2): true") {
+        schemes.push("v2".to_owned());
+    }
+    if signature.contains("Verified using v3 scheme (APK Signature Scheme v3): true") {
+        schemes.push("v3".to_owned());
+    }
+    if schemes.is_empty() {
+        return Err(ApkError::Invalid(
+            "APK must be signed with signature scheme v2 or v3".to_owned(),
+        ));
+    }
+    Ok((signer, schemes))
 }
 
 pub fn parse_report(badging: &str, signature: &str) -> Result<ApkReport, ApkError> {

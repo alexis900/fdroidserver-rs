@@ -15,7 +15,7 @@ and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 |---|---|
 | `fdroidserver-index` | F-Droid `index-v2`, `entry.json`, RFC 7386 diffs and `index-v1` conversion |
 | `fdroidserver-repo` | Repository materialization, atomic swap, `entry.jar` signing and verification |
-| `fdroidserver-apk` | APK inspection, native v2/v3 signature verification and a bubblewrap sandbox |
+| `fdroidserver-apk` | Native AndroidManifest parsing, native v2/v3 signature verification and a bubblewrap sandbox |
 | [apksigner-rs](https://github.com/alexis900/apksigner-rs) | Native APK Signature Scheme v2/v3 verifier (external Rust crate) |
 | `fdroidserver-signer` | Isolated signing process over a Unix socket |
 | `fdroidserver-cli` | `fdroidserver` command-line tool |
@@ -163,7 +163,7 @@ All variables use the `FDROIDSERVER_` prefix:
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `FDROIDSERVER_AAPT2` | update, build, install | `aapt2` path |
+| `FDROIDSERVER_AAPT2` | update, build, install | Deprecated: manifests are parsed natively |
 | `FDROIDSERVER_APKSIGNER` | update, build, install, signindex | `apksigner` path |
 | `FDROIDSERVER_KEYTOOL` | signindex | `keytool` path |
 | `FDROIDSERVER_REPO_KEYSTORE` | signer, signindex | PKCS#12 keystore |
@@ -227,6 +227,7 @@ cargo test --workspace
 | Mirror URLs in both indexes | Implemented |
 | Mirror health checks and multi-mirror deployment | Pending |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
+| AndroidManifest.xml/resources parsing without `aapt2` | Implemented |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
 | APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
@@ -234,7 +235,7 @@ cargo test --workspace
 | ECDSA and PKCS#12/HSM in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
-| 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); APK verification already native |
+| 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest and APK verification are native |
 
 ## License
 
