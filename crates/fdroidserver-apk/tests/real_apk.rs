@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use fdroidserver_apk::signature::verify_apk_signature;
+use apksigner_rs::verify_apk_signature;
 use fdroidserver_apk::{ApkVerifier, CommandApkVerifier};
 
 fn fixture() -> Option<PathBuf> {
@@ -79,7 +79,7 @@ async fn native_signature_matches_apksigner() {
     let native = verify_apk_signature(&apk).unwrap();
     assert_eq!(native.signer_sha256, report.signer_sha256);
     assert!(native.schemes.iter().any(|scheme| scheme == "v2"));
-    assert_eq!(native.has_multiple_signers, false);
+    assert!(!native.has_multiple_signers);
 }
 
 #[test]

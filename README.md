@@ -15,7 +15,8 @@ and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 |---|---|
 | `fdroidserver-index` | F-Droid `index-v2`, `entry.json`, RFC 7386 diffs and `index-v1` conversion |
 | `fdroidserver-repo` | Repository materialization, atomic swap, `entry.jar` signing and verification |
-| `fdroidserver-apk` | APK inspection and verification with `aapt2`/`apksigner` and a bubblewrap sandbox |
+| `fdroidserver-apk` | APK inspection, native v2/v3 signature verification and a bubblewrap sandbox |
+| [apksigner-rs](https://github.com/alexis900/apksigner-rs) | Native APK Signature Scheme v2/v3 verifier (external Rust crate) |
 | `fdroidserver-signer` | Isolated signing process over a Unix socket |
 | `fdroidserver-cli` | `fdroidserver` command-line tool |
 
@@ -209,9 +210,11 @@ cargo test --workspace
 | Mirror URLs in both indexes | Implemented |
 | Mirror health checks and multi-mirror deployment | Pending |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
+| APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
+| APK signing / ECDSA / JAR signing in Rust | Pending |
 | Mirrors, full fdroidserver CLI | Pending |
 | Isolated buildserver, HSM | Pending |
-| 100% Rust runtime | Pending ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)) |
+| 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); APK verification already native |
 
 ## License
 

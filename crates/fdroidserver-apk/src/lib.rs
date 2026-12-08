@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use apksigner_rs::{NativeSignature, SignatureError, verify_apk_signature_bytes};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
-
-pub mod signature;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ApkReport {
@@ -110,9 +109,9 @@ impl CommandApkVerifier {
     pub async fn verify_path(&self, path: &Path) -> Result<ApkReport, ApkError> {
         let badging = self.run(&self.aapt2, &["dump", "badging"], path).await?;
         let bytes = std::fs::read(path)?;
-        match signature::verify_apk_signature_bytes(&bytes) {
+        match verify_apk_signature_bytes(&bytes) {
             Ok(native) => parse_report_native(&badging, &native),
-            Err(signature::SignatureError::Unsupported(_)) => {
+            Err(SignatureError::Unsupported(_)) => {
                 let signature = self
                     .run(
                         &self.apksigner,
@@ -327,10 +326,7 @@ fn report(
     }
 }
 
-fn parse_report_native(
-    badging: &str,
-    signature: &signature::NativeSignature,
-) -> Result<ApkReport, ApkError> {
+fn parse_report_native(badging: &str, signature: &NativeSignature) -> Result<ApkReport, ApkError> {
     Ok(report(
         parse_badging(badging)?,
         signature.signer_sha256.clone(),
