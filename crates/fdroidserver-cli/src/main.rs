@@ -52,6 +52,8 @@ enum Command {
     Gpgsign(GpgsignArgs),
     /// Check upstream metadata for new versions and update CurrentVersion fields.
     Checkupdates(CheckupdatesArgs),
+    /// Extract package metadata from a local source tree into metadata/.
+    Import(ImportArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -176,6 +178,34 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct ImportArgs {
+    /// Source tree to import.
+    source: PathBuf,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    /// Main Android project subdirectory inside the source tree.
+    #[arg(long)]
+    subdir: Option<String>,
+    /// Comma-separated categories.
+    #[arg(long)]
+    categories: Option<String>,
+    /// Overall license of the project.
+    #[arg(long)]
+    license: Option<String>,
+    /// Repository URL written to metadata (defaults to the git origin or path).
+    #[arg(long)]
+    repo: Option<String>,
+    #[arg(long, default_value = "git")]
+    repo_type: String,
+    /// Overwrite an existing metadata/<package>.yml.
+    #[arg(long)]
+    force: bool,
+    /// Do not add a disable: marker to the generated build entry.
+    #[arg(long)]
+    no_disable: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -508,6 +538,7 @@ async fn main() -> Result<()> {
         Command::Mirror(args) => mirror(args).await,
         Command::Gpgsign(args) => gpgsign(args),
         Command::Checkupdates(args) => checkupdates(args).await,
+        Command::Import(args) => import_source(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -2988,6 +3019,268 @@ fn parse_version_code(value: &str) -> Result<i64> {
         return Ok(code);
     }
     bail!("invalid versionCode {value:?}")
+}
+
+fn import_source(args: ImportArgs) -> Result<()> {
+    let source = args
+        .source
+        .canonicalize()
+        .with_context(|| format!("resolving {}", args.source.display()))?;
+    if !source.is_dir() {
+        bail!("{} is not a directory", source.display());
+    }
+    let manifest = find_source_manifest(&source, args.subdir.as_deref())?;
+    let text = std::fs::read_to_string(&manifest)
+        .with_context(|| format!("reading {}", manifest.display()))?;
+    let manifest_tag = Regex::new(r"<manifest\b[^>]*>")
+        .expect("manifest regex")
+        .find(&text)
+        .map(|value| value.as_str().to_owned())
+        .context("no <manifest> element in AndroidManifest.xml")?;
+    let package = capture_xml_attribute(&manifest_tag, r#"\bpackage\s*=\s*"([^"]+)""#)
+        .context("AndroidManifest.xml has no package attribute")?;
+    let version_name =
+        capture_xml_attribute(&manifest_tag, r#"\bandroid:versionName\s*=\s*"([^"]+)""#);
+    let version_code =
+        capture_xml_attribute(&manifest_tag, r#"\bandroid:versionCode\s*=\s*"([0-9]+)""#)
+            .map(|value| value.parse::<i64>().context("parsing android:versionCode"))
+            .transpose()?
+            .unwrap_or(0);
+    if version_code == 0 {
+        eprintln!(
+            "warning: no android:versionCode in {manifest:?}",
+            manifest = manifest.display()
+        );
+    }
+    let relative = manifest
+        .parent()
+        .and_then(|parent| parent.strip_prefix(&source).ok())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.to_string_lossy().replace('\\', "/"));
+    let subdir = args.subdir.clone().or(relative);
+    let project = subdir
+        .as_deref()
+        .map(|subdir| source.join(subdir))
+        .unwrap_or_else(|| source.clone());
+    let name = gradle_project_name(&project).unwrap_or_else(|| {
+        source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Imported app")
+            .to_owned()
+    });
+    let repo = args
+        .repo
+        .clone()
+        .or_else(|| git_output(&source, &["config", "--get", "remote.origin.url"]))
+        .unwrap_or_else(|| source.display().to_string());
+    let commit = git_output(&source, &["rev-parse", "HEAD"]);
+    let categories: Vec<String> = args
+        .categories
+        .as_deref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .filter(|categories: &Vec<String>| !categories.is_empty())
+        .unwrap_or_else(|| vec!["Uncategorized".to_owned()]);
+    let destination = args.metadata.join(format!("{package}.yml"));
+    if destination.exists() && !args.force {
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            destination.display()
+        );
+    }
+
+    let mut build = serde_yaml::Mapping::new();
+    if let Some(version) = &version_name {
+        build.insert(
+            serde_yaml::Value::String("versionName".to_owned()),
+            serde_yaml::Value::String(version.clone()),
+        );
+    }
+    build.insert(
+        serde_yaml::Value::String("versionCode".to_owned()),
+        serde_yaml::Value::Number(version_code.into()),
+    );
+    if !args.no_disable {
+        build.insert(
+            serde_yaml::Value::String("disable".to_owned()),
+            serde_yaml::Value::String(
+                "Generated by `fdroidserver import` - check version fields and commit".to_owned(),
+            ),
+        );
+    }
+    if let Some(commit) = &commit {
+        build.insert(
+            serde_yaml::Value::String("commit".to_owned()),
+            serde_yaml::Value::String(commit.clone()),
+        );
+    }
+    if let Some(subdir) = &subdir {
+        build.insert(
+            serde_yaml::Value::String("subdir".to_owned()),
+            serde_yaml::Value::String(subdir.clone()),
+        );
+    }
+    build.insert(
+        serde_yaml::Value::String("build".to_owned()),
+        serde_yaml::Value::String("echo \"TODO: set the build command\"\n".to_owned()),
+    );
+    build.insert(
+        serde_yaml::Value::String("output".to_owned()),
+        serde_yaml::Value::String("app-release.apk".to_owned()),
+    );
+
+    let mut app = serde_yaml::Mapping::new();
+    app.insert(
+        serde_yaml::Value::String("Categories".to_owned()),
+        serde_yaml::Value::Sequence(
+            categories
+                .into_iter()
+                .map(serde_yaml::Value::String)
+                .collect(),
+        ),
+    );
+    app.insert(
+        serde_yaml::Value::String("License".to_owned()),
+        serde_yaml::Value::String(args.license.unwrap_or_else(|| "Unknown".to_owned())),
+    );
+    app.insert(
+        serde_yaml::Value::String("Name".to_owned()),
+        serde_yaml::Value::String(name),
+    );
+    app.insert(
+        serde_yaml::Value::String("Summary".to_owned()),
+        serde_yaml::Value::String(format!("Imported from {}", source.display())),
+    );
+    app.insert(
+        serde_yaml::Value::String("Description".to_owned()),
+        serde_yaml::Value::String("TODO: describe this application.\n".to_owned()),
+    );
+    app.insert(
+        serde_yaml::Value::String("RepoType".to_owned()),
+        serde_yaml::Value::String(args.repo_type),
+    );
+    app.insert(
+        serde_yaml::Value::String("Repo".to_owned()),
+        serde_yaml::Value::String(repo),
+    );
+    app.insert(
+        serde_yaml::Value::String("Builds".to_owned()),
+        serde_yaml::Value::Sequence(vec![serde_yaml::Value::Mapping(build)]),
+    );
+    app.insert(
+        serde_yaml::Value::String("AutoUpdateMode".to_owned()),
+        serde_yaml::Value::String("Version".to_owned()),
+    );
+    app.insert(
+        serde_yaml::Value::String("UpdateCheckMode".to_owned()),
+        serde_yaml::Value::String("Tags".to_owned()),
+    );
+    if let Some(version) = &version_name {
+        app.insert(
+            serde_yaml::Value::String("CurrentVersion".to_owned()),
+            serde_yaml::Value::String(version.clone()),
+        );
+    }
+    app.insert(
+        serde_yaml::Value::String("CurrentVersionCode".to_owned()),
+        serde_yaml::Value::Number(version_code.into()),
+    );
+
+    let canonical = canonical_metadata(&serde_yaml::to_string(&serde_yaml::Value::Mapping(app))?)?;
+    std::fs::create_dir_all(&args.metadata)
+        .with_context(|| format!("creating {}", args.metadata.display()))?;
+    write_metadata_atomically(&destination, &canonical)?;
+    println!(
+        "imported {package} {} ({version_code}) -> {}",
+        version_name.as_deref().unwrap_or("?"),
+        destination.display()
+    );
+    println!("Review the generated build entry before publishing.");
+    Ok(())
+}
+
+fn find_source_manifest(root: &Path, subdir: Option<&str>) -> Result<PathBuf> {
+    let start = subdir
+        .map(|subdir| root.join(subdir))
+        .unwrap_or_else(|| root.to_path_buf());
+    let mut found = Vec::new();
+    collect_manifests(&start, &mut found, 0)?;
+    found.sort_by_key(|path| (path.components().count(), path.clone()));
+    found
+        .into_iter()
+        .next()
+        .with_context(|| format!("no AndroidManifest.xml found under {}", start.display()))
+}
+
+fn collect_manifests(directory: &Path, found: &mut Vec<PathBuf>, depth: usize) -> Result<()> {
+    if depth > 6 {
+        return Ok(());
+    }
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if path.is_dir() {
+            if matches!(
+                name,
+                ".git" | ".gradle" | "build" | "node_modules" | "target" | "tmp"
+            ) || name.starts_with('.')
+            {
+                continue;
+            }
+            collect_manifests(&path, found, depth + 1)?;
+        } else if name == "AndroidManifest.xml" {
+            found.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn capture_xml_attribute(tag: &str, pattern: &str) -> Option<String> {
+    Regex::new(pattern)
+        .ok()?
+        .captures(tag)
+        .and_then(|captures| captures.get(1))
+        .map(|value| value.as_str().to_owned())
+}
+
+fn gradle_project_name(project: &Path) -> Option<String> {
+    let pattern = Regex::new(r#"(?m)^\s*rootProject\.name\s*=\s*['"]([^'"]+)['"]"#).ok()?;
+    for name in ["settings.gradle", "settings.gradle.kts"] {
+        let path = project.join(name);
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Some(captures) = pattern.captures(&text)
+            && let Some(value) = captures.get(1)
+        {
+            return Some(value.as_str().to_owned());
+        }
+    }
+    None
+}
+
+fn git_output(directory: &Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if value.is_empty() { None } else { Some(value) }
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {

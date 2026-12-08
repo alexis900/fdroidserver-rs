@@ -232,6 +232,30 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver import`
+
+```sh
+fdroidserver import path/to/source --repository https://example.org/app.git
+fdroidserver import path/to/source --license MIT --categories Games,Tools
+```
+
+Extracts a starting point for `metadata/<package>.yml` from a local source tree:
+
+- finds `AndroidManifest.xml`, reads `package`, `android:versionCode` and
+  `android:versionName`;
+- derives the project name from `settings.gradle`/`settings.gradle.kts`;
+- reads `git config remote.origin.url` and `git rev-parse HEAD` when the source
+  is a git repository (or uses the absolute path when it is not);
+- sets `subdir` when the manifest is below the source root;
+- writes `RepoType`, `Repo`, `CurrentVersion`, `CurrentVersionCode`,
+  `AutoUpdateMode: Version`, `UpdateCheckMode: Tags` and one `Builds` entry with
+  a `disable:` marker and a placeholder build command.
+
+`--repo`, `--repo-type`, `--license`, `--categories`, `--subdir`, `--no-disable`
+and `--force` are available. Files are written in the same canonical form as
+`rewritemeta` and pass `readmeta`/`lint`. Importing from a URL, Flutter/React
+Native templates and `.fdroid.yml` local metadata are not implemented yet.
+
 ### `fdroidserver checkupdates`
 
 ```sh
@@ -421,6 +445,7 @@ cargo test --workspace
 | `mirror` (indexes, APKs and hash verification) | Implemented |
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP and git Tags) | Implemented |
+| `import` (local source tree) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
