@@ -47,6 +47,8 @@ enum Command {
     Init(InitArgs),
     /// Download a remote repository, verifying index and APK hashes.
     Mirror(MirrorArgs),
+    /// Add detached PGP signatures (.asc) to the published indexes with GnuPG.
+    Gpgsign(GpgsignArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -171,6 +173,23 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct GpgsignArgs {
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    #[arg(long, env = "FDROIDSERVER_GPG", default_value = "gpg")]
+    gpg: PathBuf,
+    /// GnuPG home directory.
+    #[arg(long, env = "FDROIDSERVER_GPGHOME")]
+    gpghome: Option<PathBuf>,
+    /// Signing key selector (email, key id or fingerprint).
+    #[arg(long, env = "FDROIDSERVER_GPGKEY")]
+    gpgkey: Option<String>,
+    /// Re-sign files whose .asc already exists.
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -403,6 +422,8 @@ struct Config {
     deploy_destinations: Vec<String>,
     #[serde(default)]
     mirrors: Vec<String>,
+    gpghome: Option<PathBuf>,
+    gpgkey: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -466,6 +487,7 @@ async fn main() -> Result<()> {
         Command::Rewritemeta(args) => rewritemeta(args),
         Command::Init(args) => init(args),
         Command::Mirror(args) => mirror(args).await,
+        Command::Gpgsign(args) => gpgsign(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -2486,6 +2508,86 @@ fn hex_digest(bytes: &[u8]) -> String {
         output.push_str(&format!("{byte:02x}"));
     }
     output
+}
+
+const GPG_SIGNED_FILES: &[&str] = &[
+    "altstore-index.json",
+    "entry.json",
+    "index-v1.json",
+    "index-v2.json",
+    "signer-index.json",
+];
+
+fn gpgsign(args: GpgsignArgs) -> Result<()> {
+    if !args.repo.is_dir() {
+        bail!(
+            "repository directory {} does not exist",
+            args.repo.display()
+        );
+    }
+    let config = read_config();
+    let gpghome = args.gpghome.or(config.gpghome);
+    let gpgkey = args.gpgkey.or(config.gpgkey);
+    let mut signed = 0usize;
+    let mut skipped = 0usize;
+    let mut failures = 0usize;
+    for name in GPG_SIGNED_FILES {
+        let file = args.repo.join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let signature = args.repo.join(format!("{name}.asc"));
+        if signature.exists() && !args.force {
+            skipped += 1;
+            continue;
+        }
+        let temporary = args.repo.join(format!(".{name}.asc.part"));
+        let _ = std::fs::remove_file(&temporary);
+        let mut command = std::process::Command::new(&args.gpg);
+        command
+            .args(["--batch", "--yes", "--armor", "--detach-sign", "--output"])
+            .arg(&temporary);
+        if let Some(home) = &gpghome {
+            command.arg("--homedir").arg(home);
+        }
+        if let Some(key) = &gpgkey {
+            command.arg("--local-user").arg(key);
+        }
+        command.arg(&file);
+        let status = command
+            .status()
+            .with_context(|| format!("running {}", args.gpg.display()));
+        match status {
+            Ok(status) if status.success() && temporary.is_file() => {
+                std::fs::rename(&temporary, &signature)
+                    .with_context(|| format!("moving {} into place", signature.display()))?;
+                println!("signed {name} -> {}", signature.display());
+                signed += 1;
+            }
+            Ok(status) => {
+                let _ = std::fs::remove_file(&temporary);
+                eprintln!("{name}: gpg failed with {status}");
+                failures += 1;
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&temporary);
+                eprintln!("{name}: {error:#}");
+                failures += 1;
+            }
+        }
+    }
+    if failures > 0 {
+        bail!("gpgsign failed for {failures} file(s)");
+    }
+    println!("gpgsign: signed {signed}, skipped {skipped} existing signature(s)");
+    Ok(())
+}
+
+fn read_config() -> Config {
+    match std::fs::read_to_string("config.yml") {
+        Ok(contents) => serde_yaml::from_str(&contents).unwrap_or_default(),
+        Err(_) => Config::default(),
+    }
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {

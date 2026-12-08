@@ -232,6 +232,23 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver gpgsign`
+
+```sh
+fdroidserver gpgsign --repo repo
+FDROIDSERVER_GPGHOME=~/.gnupg FDROIDSERVER_GPGKEY=ABCD1234 fdroidserver gpgsign
+```
+
+Adds detached ASCII-armored `.asc` signatures with GnuPG to the published
+index files: `index-v2.json`, `index-v1.json`, `entry.json`,
+`altstore-index.json` and `signer-index.json` when present. APKs and
+`entry.jar` are not signed, matching `fdroidserver`. Existing signatures are
+kept (`skipped`) unless `--force` is passed, which re-signs them.
+
+`--gpghome`/`FDROIDSERVER_GPGHOME` and `--gpgkey`/`FDROIDSERVER_GPGKEY` (or
+`gpghome`/`gpgkey` in `config.yml`) select the keyring and signing key. The
+`gpg` binary is external, like `git` and `rsync`; everything else stays in Rust.
+
 ### `fdroidserver mirror`
 
 ```sh
@@ -379,6 +396,7 @@ cargo test --workspace
 | `readmeta` | Implemented |
 | `rewritemeta` (deterministic, data-loss safe) | Implemented |
 | `mirror` (indexes, APKs and hash verification) | Implemented |
+| `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
@@ -396,7 +414,7 @@ cargo test --workspace
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
 
-| External tools (`git`, `rsync`, Android SDK) | Explicitly out of scope for the Rust runtime |
+| External tools (`git`, `rsync`, `gpg`, Android SDK) | Explicitly out of scope for the Rust runtime |
 
 ## License
 
