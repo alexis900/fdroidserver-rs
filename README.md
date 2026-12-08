@@ -232,6 +232,28 @@ Before writing, the canonical output is re-parsed and compared semantically
 with the input. Invalid YAML, non-string keys, YAML tags or any output that
 would drop data make the command fail and leave the original file untouched.
 
+### `fdroidserver btlog`
+
+```sh
+fdroidserver btlog --repo repo --git-repo binary_transparency \
+  --url https://example.org/fdroid
+```
+
+Records the published repository in a git-backed binary transparency log:
+
+- `repo/index-v2.json`, `index-v1.json` and `entry.json`, re-serialized with
+  sorted keys so the log is deterministic;
+- `index-v1.jar` and `entry.jar`, keeping only `META-INF/` entries;
+- `filesystemlog.json` with size, ctime/mtime nanoseconds, mode, uid and gid for
+  every published file;
+- a README identifying the source repository.
+
+The log is initialized as a git repository and a commit is created only when
+something changed. `--dry-run` reports the files that would change without
+writing or committing. Missing `index-v2.json` exits non-zero. The original
+HTTP/ETag polling, archive section, `index.xml` handling and `--git-remote` push
+are not implemented yet.
+
 ### `fdroidserver scanner`
 
 ```sh
@@ -471,6 +493,7 @@ cargo test --workspace
 | `checkupdates` (HTTP and git Tags) | Implemented |
 | `import` (local source tree) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
+| `btlog` (git-backed transparency log) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |

@@ -56,6 +56,8 @@ enum Command {
     Import(ImportArgs),
     /// Scan a source tree for non-free, tracking and prebuilt binary red flags.
     Scanner(ScannerArgs),
+    /// Record published indexes in a binary transparency log (git repository).
+    Btlog(BtlogArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -180,6 +182,24 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+}
+
+#[derive(Debug, Parser)]
+struct BtlogArgs {
+    /// Repository directory whose indexes are logged.
+    #[arg(long, default_value = "repo")]
+    repo: PathBuf,
+    /// Git repository used as the transparency log.
+    #[arg(long, default_value = "binary_transparency")]
+    git_repo: PathBuf,
+    /// Base URL of the repository, used in the log README.
+    #[arg(long)]
+    url: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_GIT", default_value = "git")]
+    git: PathBuf,
+    /// Show what would change without committing or writing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -560,6 +580,7 @@ async fn main() -> Result<()> {
         Command::Checkupdates(args) => checkupdates(args).await,
         Command::Import(args) => import_source(args),
         Command::Scanner(args) => scanner(args),
+        Command::Btlog(args) => btlog(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -3505,6 +3526,265 @@ fn is_prebuilt_binary(name: &str, extension: &str) -> bool {
         extension,
         "a" | "aar" | "class" | "dex" | "jar" | "so" | "wasm" | "zip"
     ) || name.contains(".so.")
+}
+
+fn btlog(args: BtlogArgs) -> Result<()> {
+    if !args.repo.is_dir() {
+        bail!(
+            "repository directory {} does not exist",
+            args.repo.display()
+        );
+    }
+    if !args.repo.join("index-v2.json").is_file() {
+        bail!(
+            "{} is missing index-v2.json; run update first",
+            args.repo.display()
+        );
+    }
+    let log = &args.git_repo;
+    let initial = !log.join(".git").exists();
+    if !args.dry_run {
+        std::fs::create_dir_all(log).with_context(|| format!("creating {}", log.display()))?;
+        if initial {
+            run_git(&args.git, log, &["init", "-q"])?;
+            let url = args.url.clone().unwrap_or_else(|| {
+                read_config()
+                    .repo_url
+                    .unwrap_or_else(|| "(local repository)".to_owned())
+            });
+            let base = url
+                .strip_suffix("/repo")
+                .unwrap_or(&url)
+                .trim_end_matches('/');
+            let readme = format!(
+                "# Binary Transparency Log for {base}\n\n\
+                 This repository records the published F-Droid indexes and a\n\
+                 filesystem log. Each commit is an append-only snapshot of the\n\
+                 signed repository metadata.\n"
+            );
+            std::fs::write(log.join("README.md"), readme)?;
+            run_git(&args.git, log, &["add", "README.md"])?;
+            run_git(&args.git, log, &["commit", "-qm", "add README"])?;
+        }
+    }
+    let section = log.join("repo");
+    let mut changed = Vec::new();
+    for name in ["index-v2.json", "index-v1.json", "entry.json"] {
+        let source = args.repo.join(name);
+        if !source.is_file() {
+            continue;
+        }
+        let bytes =
+            std::fs::read(&source).with_context(|| format!("reading {}", source.display()))?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).with_context(|| format!("parsing {name}"))?;
+        let mut normalized = serde_json::to_vec_pretty(&value)?;
+        normalized.push(b'\n');
+        let destination = section.join(name);
+        if args.dry_run {
+            if !file_has_bytes(&destination, &normalized) {
+                changed.push(name.to_owned());
+            }
+        } else if write_if_changed(&destination, &normalized)? {
+            changed.push(name.to_owned());
+        }
+    }
+    for name in ["index-v1.jar", "entry.jar"] {
+        let source = args.repo.join(name);
+        if !source.is_file() {
+            continue;
+        }
+        let normalized = normalize_jar(&source)?;
+        let destination = section.join(name);
+        if args.dry_run {
+            if !file_has_bytes(&destination, &normalized) {
+                changed.push(name.to_owned());
+            }
+        } else if write_if_changed(&destination, &normalized)? {
+            changed.push(name.to_owned());
+        }
+    }
+    let filesystem_log = filesystem_log(&args.repo)?;
+    let mut bytes = serde_json::to_vec_pretty(&filesystem_log)?;
+    bytes.push(b'\n');
+    let destination = section.join("filesystemlog.json");
+    if args.dry_run {
+        if !file_has_bytes(&destination, &bytes) {
+            changed.push("filesystemlog.json".to_owned());
+        }
+    } else if write_if_changed(&destination, &bytes)? {
+        changed.push("filesystemlog.json".to_owned());
+    }
+
+    if args.dry_run {
+        println!(
+            "btlog dry-run: {} file(s) would change in {}",
+            changed.len(),
+            log.display()
+        );
+        return Ok(());
+    }
+    if changed.is_empty() && !initial {
+        println!("btlog: no changes in {}", log.display());
+        return Ok(());
+    }
+    run_git(&args.git, log, &["add", "-A"])?;
+    run_git(&args.git, log, &["commit", "-qm", "fdroid btlog"])?;
+    let commit = git_output_in(log, &args.git, &["rev-parse", "--short", "HEAD"])
+        .unwrap_or_else(|| "?".to_owned());
+    println!(
+        "btlog: committed {} file(s) to {} ({commit})",
+        changed.len(),
+        log.display()
+    );
+    Ok(())
+}
+
+fn run_git(git: &Path, directory: &Path, args: &[&str]) -> Result<()> {
+    let output = std::process::Command::new(git)
+        .args(args)
+        .current_dir(directory)
+        .env("GIT_AUTHOR_NAME", "fdroidserver")
+        .env("GIT_AUTHOR_EMAIL", "btlog@localhost")
+        .env("GIT_COMMITTER_NAME", "fdroidserver")
+        .env("GIT_COMMITTER_EMAIL", "btlog@localhost")
+        .output()
+        .with_context(|| format!("running {}", git.display()))?;
+    if !output.status.success() {
+        bail!(
+            "{} {} failed: {}{}",
+            git.display(),
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
+}
+
+fn git_output_in(directory: &Path, git: &Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(git)
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn file_has_bytes(path: &Path, bytes: &[u8]) -> bool {
+    std::fs::read(path).ok().as_deref() == Some(bytes)
+}
+
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool> {
+    if file_has_bytes(path, bytes) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(true)
+}
+
+fn normalize_jar(source: &Path) -> Result<Vec<u8>> {
+    use std::io::{Cursor, Read, Write};
+    let file =
+        std::fs::File::open(source).with_context(|| format!("reading {}", source.display()))?;
+    let mut archive =
+        zip::ZipArchive::new(file).with_context(|| format!("opening {}", source.display()))?;
+    let mut output = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut output);
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            let name = entry
+                .name()
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?
+                .to_string();
+            if !name.starts_with("META-INF/") {
+                continue;
+            }
+            let mut contents = Vec::new();
+            entry.read_to_end(&mut contents)?;
+            writer
+                .start_file(name.clone(), zip::write::SimpleFileOptions::default())
+                .with_context(|| format!("writing {name}"))?;
+            writer.write_all(&contents)?;
+        }
+        writer.finish()?;
+    }
+    Ok(output.into_inner())
+}
+
+fn filesystem_log(repo: &Path) -> Result<serde_json::Value> {
+    let mut files = Vec::new();
+    collect_repo_files(repo, repo, &mut files, 0)?;
+    files.sort();
+    let mut output = serde_json::Map::new();
+    for relative in files {
+        let path = repo.join(&relative);
+        let metadata =
+            std::fs::symlink_metadata(&path).with_context(|| format!("stat {}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            output.insert(
+                relative,
+                serde_json::json!([
+                    metadata.len(),
+                    metadata
+                        .ctime()
+                        .saturating_mul(1_000_000_000)
+                        .saturating_add(metadata.ctime_nsec()),
+                    metadata
+                        .mtime()
+                        .saturating_mul(1_000_000_000)
+                        .saturating_add(metadata.mtime_nsec()),
+                    metadata.mode(),
+                    metadata.uid(),
+                    metadata.gid(),
+                ]),
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            output.insert(relative, serde_json::json!([metadata.len(), 0, 0, 0, 0, 0]));
+        }
+    }
+    Ok(serde_json::Value::Object(output))
+}
+
+fn collect_repo_files(
+    root: &Path,
+    directory: &Path,
+    files: &mut Vec<String>,
+    depth: usize,
+) -> Result<()> {
+    if depth > 20 {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == ".git") {
+                continue;
+            }
+            collect_repo_files(root, &path, files, depth + 1)?;
+        } else if path.is_file() {
+            files.push(
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn first_apk(directory: &Path) -> Result<PathBuf> {
