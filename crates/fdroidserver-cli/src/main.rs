@@ -40,6 +40,8 @@ enum Command {
     ReadMeta(ReadMetaArgs),
     /// Extract signer fingerprints and schemes from APKs.
     Signatures(SignaturesArgs),
+    /// Rewrite metadata YAML files into a deterministic canonical form.
+    Rewritemeta(RewritemetaArgs),
     /// Install a package from repo/ on a connected device with adb.
     Install(InstallArgs),
     /// Deploy the repository to a local or remote destination with rsync.
@@ -166,6 +168,20 @@ struct SignaturesArgs {
     write: Option<PathBuf>,
 }
 
+#[derive(Debug, Parser)]
+struct RewritemetaArgs {
+    /// Only rewrite these application IDs.
+    appids: Vec<String>,
+    #[arg(long, default_value = "metadata")]
+    metadata: PathBuf,
+    /// List files that would change without writing anything.
+    #[arg(long)]
+    list: bool,
+    /// Format from stdin and print the result to stdout.
+    #[arg(long)]
+    stdin: bool,
+}
+
 #[derive(Debug, Deserialize)]
 struct BuildMetadata {
     #[serde(rename = "Repo")]
@@ -233,6 +249,9 @@ struct DeployArgs {
     destinations: Vec<String>,
     #[arg(long)]
     dry_run: bool,
+    /// Skip rsync's content checksum (faster, but can miss same-size files).
+    #[arg(long)]
+    no_checksum: bool,
     /// Probe every mirror in index-v2.json after deploying.
     #[arg(long)]
     check_mirrors: bool,
@@ -403,6 +422,7 @@ async fn main() -> Result<()> {
         Command::Publish(args) => publish(args),
         Command::ReadMeta(args) => readmeta(args),
         Command::Signatures(args) => signatures(args),
+        Command::Rewritemeta(args) => rewritemeta(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
         Command::Server(args) => serve(args).await,
@@ -1005,6 +1025,9 @@ fn deploy_one(args: &DeployArgs, destination: &str) -> Result<()> {
     let source = format!("{}/", args.repo.display());
     let mut command = std::process::Command::new(&args.rsync);
     command.args(["-a", "--delete", "--itemize-changes"]);
+    if !args.no_checksum {
+        command.arg("--checksum");
+    }
     if args.dry_run {
         command.arg("--dry-run");
     }
@@ -1742,6 +1765,272 @@ fn signatures(args: SignaturesArgs) -> Result<()> {
     }
     if !failures.is_empty() {
         bail!("{} APK(s) without a verifiable signature", failures.len());
+    }
+    Ok(())
+}
+
+const APP_FIELD_ORDER: &[&str] = &[
+    "Disabled",
+    "AntiFeatures",
+    "Categories",
+    "License",
+    "AuthorName",
+    "AuthorEmail",
+    "AuthorWebSite",
+    "WebSite",
+    "SourceCode",
+    "IssueTracker",
+    "Translation",
+    "Changelog",
+    "Donate",
+    "Liberapay",
+    "OpenCollective",
+    "Bitcoin",
+    "Litecoin",
+    "Name",
+    "AutoName",
+    "Summary",
+    "Description",
+    "RequiresRoot",
+    "RepoType",
+    "Repo",
+    "Binaries",
+    "Builds",
+    "AllowedAPKSigningKeys",
+    "MaintainerNotes",
+    "ArchivePolicy",
+    "AutoUpdateMode",
+    "UpdateCheckMode",
+    "UpdateCheckIgnore",
+    "VercodeOperation",
+    "UpdateCheckName",
+    "UpdateCheckData",
+    "CurrentVersion",
+    "CurrentVersionCode",
+    "NoSourceSince",
+];
+
+const BUILD_FIELD_ORDER: &[&str] = &[
+    "versionName",
+    "versionCode",
+    "disable",
+    "commit",
+    "timeout",
+    "subdir",
+    "submodules",
+    "sudo",
+    "init",
+    "patch",
+    "gradle",
+    "maven",
+    "output",
+    "binary",
+    "srclibs",
+    "oldsdkloc",
+    "encoding",
+    "forceversion",
+    "forcevercode",
+    "rm",
+    "extlibs",
+    "prebuild",
+    "androidupdate",
+    "target",
+    "scanignore",
+    "scandelete",
+    "build",
+    "buildjni",
+    "ndk",
+    "preassemble",
+    "gradleprops",
+    "antcommands",
+    "postbuild",
+    "novcheck",
+    "antifeatures",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldContext {
+    App,
+    Build,
+    Other,
+}
+
+fn rewritemeta(args: RewritemetaArgs) -> Result<()> {
+    if args.stdin {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+        let canonical = canonical_metadata(&text).context("refusing to rewrite stdin")?;
+        print!("{canonical}");
+        return Ok(());
+    }
+    if !args.metadata.is_dir() {
+        bail!(
+            "metadata directory {} does not exist",
+            args.metadata.display()
+        );
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&args.metadata)? {
+        let path = entry?.path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("yml") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let wanted: BTreeSet<&str> = args.appids.iter().map(String::as_str).collect();
+    let mut found = BTreeSet::new();
+    let mut errors = Vec::new();
+    let mut changed = 0usize;
+    for path in files {
+        let appid = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if !wanted.is_empty() && !wanted.contains(appid.as_str()) {
+            continue;
+        }
+        found.insert(appid.clone());
+        let original = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                errors.push(format!("{}: {error}", path.display()));
+                continue;
+            }
+        };
+        let canonical = match canonical_metadata(&original) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                errors.push(format!("{}: {error:#}", path.display()));
+                continue;
+            }
+        };
+        if canonical == original {
+            continue;
+        }
+        changed += 1;
+        if args.list {
+            println!("{}", path.display());
+            continue;
+        }
+        if let Err(error) = write_metadata_atomically(&path, &canonical) {
+            errors.push(format!("{}: {error:#}", path.display()));
+        }
+    }
+    for appid in &wanted {
+        if !found.contains(*appid) {
+            errors.push(format!("{appid}: metadata file not found"));
+        }
+    }
+    if !errors.is_empty() {
+        for error in &errors {
+            eprintln!("{error}");
+        }
+        bail!("rewritemeta failed: {} error(s)", errors.len());
+    }
+    if args.list {
+        println!("{changed} file(s) would be rewritten");
+    } else {
+        println!("rewrote {changed} file(s)");
+    }
+    Ok(())
+}
+
+fn canonical_metadata(text: &str) -> Result<String> {
+    let value: serde_yaml::Value = serde_yaml::from_str(text).context("invalid YAML")?;
+    if !matches!(value, serde_yaml::Value::Mapping(_)) {
+        bail!("metadata must be a YAML mapping");
+    }
+    let canonical = reorder_value(&value, FieldContext::App)?;
+    let mut output = serde_yaml::to_string(&canonical).context("serializing YAML")?;
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+    let reparsed: serde_yaml::Value =
+        serde_yaml::from_str(&output).context("re-parsing canonical YAML")?;
+    if reparsed != value {
+        bail!("canonical form would lose data; refusing to rewrite");
+    }
+    Ok(output)
+}
+
+fn reorder_value(value: &serde_yaml::Value, context: FieldContext) -> Result<serde_yaml::Value> {
+    match value {
+        serde_yaml::Value::Mapping(mapping) => reorder_mapping(mapping, context),
+        serde_yaml::Value::Sequence(items) => Ok(serde_yaml::Value::Sequence(
+            items
+                .iter()
+                .map(|item| reorder_value(item, FieldContext::Other))
+                .collect::<Result<Vec<_>>>()?,
+        )),
+        serde_yaml::Value::Tagged(_) => {
+            bail!("YAML tags are not supported; refusing to rewrite")
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+fn reorder_mapping(
+    mapping: &serde_yaml::Mapping,
+    context: FieldContext,
+) -> Result<serde_yaml::Value> {
+    let order: &[&str] = match context {
+        FieldContext::App => APP_FIELD_ORDER,
+        FieldContext::Build => BUILD_FIELD_ORDER,
+        FieldContext::Other => &[],
+    };
+    let mut entries: BTreeMap<String, serde_yaml::Value> = BTreeMap::new();
+    for (key, value) in mapping {
+        let key = key
+            .as_str()
+            .with_context(|| format!("non-string key {key:?}; refusing to rewrite metadata"))?;
+        let value = if key == "Builds" && context == FieldContext::App {
+            reorder_builds(value)?
+        } else {
+            reorder_value(value, FieldContext::Other)?
+        };
+        entries.insert(key.to_owned(), value);
+    }
+    let mut output = serde_yaml::Mapping::new();
+    for field in order {
+        if let Some(value) = entries.remove(*field) {
+            output.insert(serde_yaml::Value::String((*field).to_owned()), value);
+        }
+    }
+    for (key, value) in entries {
+        output.insert(serde_yaml::Value::String(key), value);
+    }
+    Ok(serde_yaml::Value::Mapping(output))
+}
+
+fn reorder_builds(value: &serde_yaml::Value) -> Result<serde_yaml::Value> {
+    let items = value
+        .as_sequence()
+        .context("Builds must be a YAML sequence; refusing to rewrite")?;
+    let mut builds = Vec::with_capacity(items.len());
+    for item in items {
+        let mapping = item
+            .as_mapping()
+            .context("every Builds entry must be a YAML mapping; refusing to rewrite")?;
+        builds.push(reorder_mapping(mapping, FieldContext::Build)?);
+    }
+    Ok(serde_yaml::Value::Sequence(builds))
+}
+
+fn write_metadata_atomically(path: &Path, contents: &str) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .context("metadata path has no file name")?
+        .to_string_lossy();
+    let temporary = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
+    std::fs::write(&temporary, contents)
+        .with_context(|| format!("writing {}", temporary.display()))?;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&temporary, metadata.permissions());
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error).with_context(|| format!("replacing {}", path.display()));
     }
     Ok(())
 }

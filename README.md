@@ -130,7 +130,9 @@ fdroidserver deploy --repo repo \
 Destinations can also come from `deploy_destinations` (list) or the legacy
 `deploy_destination` in `config.yml`. Every destination is attempted even if
 another fails; the command exits non-zero if any copy or check fails, and each
-local destination is re-validated after the copy.
+local destination is re-validated after the copy. `rsync` runs with
+`--checksum` so same-size indexes rewritten within the same second are still
+transferred; pass `--no-checksum` to trade that guarantee for speed.
 
 `--check-mirrors` probes `repo.address` plus every `repo.mirrors` entry from
 `index-v2.json` concurrently (`--mirror-timeout`, default 10 s). A mirror is
@@ -187,6 +189,24 @@ Parses every `metadata/*.yml`, requires `Name`, `Summary`, `Description` and
 `License`, and prints the package, name, license and `versionCode`s of its
 `Builds`. `--json` emits the full structured summary (categories, `SourceCode`,
 `Repo`). Invalid YAML, missing fields or unknown `APPID`s exit non-zero.
+
+### `fdroidserver rewritemeta`
+
+```sh
+fdroidserver rewritemeta --metadata metadata --list
+fdroidserver rewritemeta io.example.app --metadata metadata
+fdroidserver rewritemeta --stdin < metadata/io.example.app.yml
+```
+
+Rewrites `metadata/*.yml` into a deterministic canonical form: the standard
+F-Droid top-level field order, canonical `Builds` key order, sorted categories
+and unknown keys preserved. Files are written atomically to a temporary file
+and renamed, and permissions are kept. `--list` prints the files that would
+change without touching them; `--stdin` formats standard input to stdout.
+
+Before writing, the canonical output is re-parsed and compared semantically
+with the input. Invalid YAML, non-string keys, YAML tags or any output that
+would drop data make the command fail and leave the original file untouched.
 
 ### `fdroidserver signatures`
 
@@ -310,6 +330,7 @@ cargo test --workspace
 | `verify` (hashes, files, diffs, entry.jar) | Implemented |
 | `search`, `lint`, `signindex` | Implemented |
 | `readmeta` | Implemented |
+| `rewritemeta` (deterministic, data-loss safe) | Implemented |
 | `signatures` (signer SHA-256 and schemes) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
