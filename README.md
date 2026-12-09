@@ -124,7 +124,8 @@ fdroidserver publish --unsigned unsigned --repo repo \
 
 A PEM pair (`--key`/`--cert`) is also accepted, or a PKCS#11 token through
 `--hsm-module`, `--hsm-token`, `--hsm-pin`, `--hsm-key` and `--hsm-cert`
-(RSA or ECDSA P-256). PEM/PKCS#12 takes precedence when both are configured.
+(RSA or ECDSA P-256/P-384/P-521). PEM/PKCS#12 takes precedence when both are
+configured.
 
 Each APK is parsed natively, its package must exist in `metadata/`, and
 `Builds` must contain the matching `versionCode`. The signed APK is verified in
@@ -465,8 +466,10 @@ With a PEM key it rebuilds the ZIP with `META-INF/MANIFEST.MF`, `.SF` and
 Block and computes the content digest in Rust.
 
 With `--hsm-*` the APK is signed directly from a PKCS#11 token: APK v2/v3 only
-(`minSdk` 24+), RSA or ECDSA P-256, with the private key never leaving the HSM.
-The same `apksigner-rs` path signs JARs with RSA or ECDSA from the token.
+(`minSdk` 24+), RSA or ECDSA P-256/P-384/P-521, with the private key never
+leaving the HSM. P-384/P-521 use APK signature algorithm `0x0202`
+(ECDSA with SHA-512). The same `apksigner-rs` path signs JARs with RSA or
+ECDSA from the token.
 
 ## Environment variables
 
@@ -569,7 +572,7 @@ cargo test --workspace
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
-| HSM/PKCS#11 signing in Rust (JAR + APK, RSA + ECDSA P-256, `signapk`/`publish`/`nightly`) | Implemented and tested with SoftHSM |
+| HSM/PKCS#11 signing in Rust (JAR + APK, RSA + ECDSA P-256/P-384/P-521, `signapk`/`publish`/`nightly`) | Implemented and tested with SoftHSM |
 | Full fdroidserver CLI parity | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
