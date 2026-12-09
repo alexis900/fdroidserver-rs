@@ -309,5 +309,5 @@ cargo run -q -p purity-check -- --root .
 cargo test --workspace
 ```
 
-Result at baseline `7f43a3d`: all green, 124 Rust tests, 19 differential tests.
+Result at `fba078d`: all green, 124 Rust tests, 19 differential tests. The audit itself was produced at `7f43a3d`; the P0 sandbox fix landed after it.
 A green run without the fixtures above exercises only the non-oracle paths.
