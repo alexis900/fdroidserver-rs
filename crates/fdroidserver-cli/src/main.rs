@@ -1354,6 +1354,20 @@ fn lint(args: LintArgs) -> Result<()> {
 }
 
 fn verify(args: VerifyArgs) -> Result<()> {
+    if Path::new("unsigned").is_dir()
+        && std::fs::read_dir("unsigned")
+            .map(|entries| {
+                entries.filter_map(Result::ok).any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "apk")
+                })
+            })
+            .unwrap_or(false)
+    {
+        return verify_reproducible(&args);
+    }
     let repo = &args.repo;
     let index_bytes = std::fs::read(repo.join("index-v2.json")).context("reading index-v2.json")?;
     let index: fdroidserver_index::IndexV2 =
@@ -1419,6 +1433,138 @@ fn verify(args: VerifyArgs) -> Result<()> {
             entry.diffs.len()
         );
     }
+    Ok(())
+}
+
+fn verify_reproducible(args: &VerifyArgs) -> Result<()> {
+    let mut verified = 0usize;
+    let mut not_verified = 0usize;
+    let mut apks: Vec<PathBuf> = std::fs::read_dir("unsigned")?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "apk"))
+        .collect();
+    apks.sort();
+    for unsigned in &apks {
+        let name = unsigned
+            .file_name()
+            .context("unsigned APK has no name")?
+            .to_string_lossy()
+            .into_owned();
+        let remote = Path::new("tmp").join(&name);
+        if !args.reuse_remote_apk || !remote.is_file() {
+            not_verified += 1;
+            eprintln!("{name}: remote APK is not cached (use --reuse-remote-apk)");
+            continue;
+        }
+        let result = (|| -> Result<()> {
+            apksigner_rs::verify_apk_signature(&remote)
+                .map_err(|error| anyhow::anyhow!("verification of signed APK failed: {error}"))?;
+            if !same_apk_payload(&remote, unsigned)? {
+                bail!("APK contents differ from unsigned APK");
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                verified += 1;
+                let signature_copied = Path::new("tmp").join(format!("sigcp_{name}"));
+                std::fs::copy(&remote, &signature_copied)?;
+                if args.output_json {
+                    write_verify_report(&name, &remote, unsigned)?;
+                }
+                if args.clean_up_verified {
+                    let _ = std::fs::remove_file(&remote);
+                    let _ = std::fs::remove_file(&signature_copied);
+                    let _ = std::fs::remove_file(unsigned);
+                }
+                println!("{name}: successfully verified");
+            }
+            Err(error) => {
+                not_verified += 1;
+                eprintln!("{name}: NOT verified - {error:#}");
+            }
+        }
+    }
+    if not_verified > 0 {
+        bail!("{not_verified} APK(s) NOT verified");
+    }
+    println!("{verified} successfully verified");
+    Ok(())
+}
+
+fn same_apk_payload(signed: &Path, unsigned: &Path) -> Result<bool> {
+    fn entries(path: &Path) -> Result<BTreeMap<String, (u32, u64)>> {
+        let file =
+            std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut archive =
+            zip::ZipArchive::new(file).with_context(|| format!("reading {}", path.display()))?;
+        let mut map = BTreeMap::new();
+        for index in 0..archive.len() {
+            let entry = archive.by_index(index)?;
+            let name = entry.name()?.into_owned();
+            let upper = name.to_ascii_uppercase();
+            let signature = upper == "META-INF/MANIFEST.MF"
+                || (upper.starts_with("META-INF/")
+                    && (upper.ends_with(".SF")
+                        || upper.ends_with(".RSA")
+                        || upper.ends_with(".DSA")
+                        || upper.ends_with(".EC")));
+            if signature {
+                continue;
+            }
+            map.insert(name, (entry.crc32(), entry.size()));
+        }
+        Ok(map)
+    }
+    Ok(entries(signed)? == entries(unsigned)?)
+}
+
+fn write_verify_report(name: &str, remote: &Path, unsigned: &Path) -> Result<()> {
+    let info = fdroidserver_apk::manifest::parse_apk(remote)?;
+    let timestamp = std::fs::metadata(unsigned)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let entry = |path: &Path| {
+        serde_json::json!({
+            "file": path.display().to_string(),
+            "sha256": sha256_hex(&std::fs::read(path).unwrap_or_default()),
+            "timestamp": timestamp,
+            "packageName": info.package_name,
+            "versionCode": info.version_code,
+            "versionName": info.version_name,
+        })
+    };
+    let report = serde_json::json!({
+        "url": format!("https://f-droid.org/repo/{name}"),
+        "local": entry(unsigned),
+        "remote": entry(remote),
+        "verified": true,
+    });
+    let mut reports = serde_json::Map::new();
+    reports.insert(timestamp.to_string(), report.clone());
+    std::fs::write(
+        unsigned.with_file_name(format!("{name}.json")),
+        serde_json::to_vec(&serde_json::Value::Object(reports))?,
+    )?;
+    let appid = name
+        .rsplit_once('_')
+        .map(|(appid, _)| appid)
+        .unwrap_or(name);
+    std::fs::write(
+        format!("unsigned/{appid}.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "apkReports": [format!("unsigned/{name}.json")],
+            "lastRunVerified": true,
+        }))?,
+    )?;
+    std::fs::write(
+        "unsigned/verified.json",
+        serde_json::to_vec(&serde_json::json!({"packages": {info.package_name: [report]}}))?,
+    )?;
     Ok(())
 }
 

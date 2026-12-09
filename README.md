@@ -201,6 +201,13 @@ use the resulting keystore. `signer-index.jar` is signed by the native JAR
 signer rather than `jarsigner`, so its signature bytes differ even though the
 content and signature verify.
 
+When `unsigned/` exists, `verify` follows the upstream reproducible-build flow:
+it compares each `unsigned/<package>_<vercode>.apk` against the cached
+`tmp/<package>_<vercode>.apk` (`--reuse-remote-apk`), checks the signed APK's
+signature and identical payload entries, writes `tmp/sigcp_*`,
+`unsigned/<apk>.json`, `unsigned/<appid>.json` and `unsigned/verified.json`
+with `--output-json`, and supports `--clean-up-verified`.
+
 ### `fdroidserver install`
 
 ```sh

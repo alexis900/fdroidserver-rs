@@ -1809,3 +1809,87 @@ fn btlog_matches_upstream_file_set_and_indexes() {
         );
     }
 }
+
+#[test]
+fn verify_reproducible_build_matches_upstream() {
+    let (Some(fdroid), Some(apk), Some(apksigner)) = (
+        env("FDROID"),
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: set FDROID, APK and apksigner fixtures");
+        return;
+    };
+    let name = "io.alexis900.neolists_33.apk";
+    let dir = tempfile::tempdir().unwrap();
+    let mut roots = Vec::new();
+    for prefix in ["up", "rs"] {
+        let root = dir.path().join(prefix).join("work");
+        std::fs::create_dir_all(root.join("unsigned")).unwrap();
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
+        std::fs::copy(&apk, root.join("unsigned").join(name)).unwrap();
+        std::fs::copy(&apk, root.join("tmp").join(name)).unwrap();
+        roots.push(root);
+    }
+    let upstream = &roots[0];
+    let ours = &roots[1];
+
+    let mut command = Command::new(&fdroid);
+    command
+        .args([
+            "verify",
+            "io.alexis900.neolists",
+            "--reuse-remote-apk",
+            "--output-json",
+        ])
+        .current_dir(upstream)
+        .env("PATH", upstream_path())
+        .env("LC_ALL", "C")
+        .env("ANDROID_HOME", format!("{}/Android/Sdk", home()));
+    run(&mut command, "upstream verify");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args(["verify", "--reuse-remote-apk", "--output-json"])
+        .current_dir(ours);
+    run(&mut command, "fdroidserver-rs verify");
+
+    let report = |root: &Path| {
+        let value: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join("unsigned").join(format!("{name}.json"))).unwrap(),
+        )
+        .unwrap();
+        value.as_object().unwrap().values().next().unwrap().clone()
+    };
+    let upstream_report = report(upstream);
+    let our_report = report(ours);
+    assert_eq!(upstream_report["verified"], true);
+    assert_eq!(our_report["verified"], true);
+    assert_eq!(
+        upstream_report["local"]["sha256"],
+        our_report["local"]["sha256"]
+    );
+    assert_eq!(
+        upstream_report["remote"]["sha256"],
+        our_report["remote"]["sha256"]
+    );
+    assert_eq!(
+        upstream_report["local"]["packageName"],
+        our_report["local"]["packageName"]
+    );
+    assert_eq!(
+        upstream_report["local"]["versionCode"],
+        our_report["local"]["versionCode"]
+    );
+    for root in [upstream, ours] {
+        assert!(root.join("tmp").join(format!("sigcp_{name}")).is_file());
+        assert!(root.join("unsigned/verified.json").is_file());
+        assert!(root.join("unsigned/io.alexis900.neolists.json").is_file());
+    }
+
+    let output = Command::new(&apksigner)
+        .args(["verify"])
+        .arg(ours.join("tmp").join(format!("sigcp_{name}")))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+}
