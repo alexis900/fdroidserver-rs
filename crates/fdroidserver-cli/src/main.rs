@@ -1469,7 +1469,12 @@ fn verify_reproducible(args: &VerifyArgs) -> Result<()> {
             Ok(()) => {
                 verified += 1;
                 let signature_copied = Path::new("tmp").join(format!("sigcp_{name}"));
-                std::fs::copy(&remote, &signature_copied)?;
+                transplant_apk_signatures(&remote, unsigned, &signature_copied)?;
+                apksigner_rs::verify_apk_signature(&signature_copied).map_err(|error| {
+                    anyhow::anyhow!(
+                        "verification of APK with transplanted signature failed: {error}"
+                    )
+                })?;
                 if args.output_json {
                     write_verify_report(&name, &remote, unsigned)?;
                 }
@@ -1491,6 +1496,141 @@ fn verify_reproducible(args: &VerifyArgs) -> Result<()> {
     }
     println!("{verified} successfully verified");
     Ok(())
+}
+
+fn transplant_apk_signatures(signed: &Path, unsigned: &Path, output: &Path) -> Result<()> {
+    let signed_bytes = std::fs::read(signed)?;
+    let mut unsigned_bytes = std::fs::read(unsigned)?;
+    if !apk_has_v1_signature(&unsigned_bytes) {
+        unsigned_bytes = add_v1_signatures(&signed_bytes, &unsigned_bytes)?;
+    }
+    if let Some(block) = apk_signing_block(&signed_bytes) {
+        if apk_signing_block(&unsigned_bytes).is_some() {
+            bail!("unsigned APK already contains an APK Signing Block");
+        }
+        unsigned_bytes = insert_signing_block(&unsigned_bytes, &block)?;
+    }
+    std::fs::write(output, unsigned_bytes)?;
+    Ok(())
+}
+
+fn apk_has_v1_signature(bytes: &[u8]) -> bool {
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return false;
+    };
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index(index) else {
+            return false;
+        };
+        let Ok(name) = entry.name() else {
+            return false;
+        };
+        let upper = name.to_ascii_uppercase();
+        if upper.starts_with("META-INF/")
+            && (upper.ends_with(".SF")
+                || upper.ends_with(".RSA")
+                || upper.ends_with(".DSA")
+                || upper.ends_with(".EC"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn add_v1_signatures(signed: &[u8], unsigned: &[u8]) -> Result<Vec<u8>> {
+    use std::io::{Read as _, Write as _};
+    let mut signature_entries = Vec::new();
+    {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(signed))?;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            let name = entry.name()?.into_owned();
+            let upper = name.to_ascii_uppercase();
+            if upper == "META-INF/MANIFEST.MF"
+                || (upper.starts_with("META-INF/")
+                    && (upper.ends_with(".SF")
+                        || upper.ends_with(".RSA")
+                        || upper.ends_with(".DSA")
+                        || upper.ends_with(".EC")))
+            {
+                let mut data = Vec::new();
+                entry.read_to_end(&mut data)?;
+                signature_entries.push((name, data));
+            }
+        }
+    }
+    if signature_entries.is_empty() {
+        return Ok(unsigned.to_vec());
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(unsigned))?;
+    let mut output = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut output);
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name()?.into_owned();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data)?;
+            writer.start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )?;
+            writer.write_all(&data)?;
+        }
+        for (name, data) in signature_entries {
+            writer.start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )?;
+            writer.write_all(&data)?;
+        }
+        writer.finish()?;
+    }
+    Ok(output.into_inner())
+}
+
+fn apk_signing_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    let eocd = find_eocd_bytes(bytes)?;
+    let cd_offset = u32::from_le_bytes(bytes.get(eocd + 16..eocd + 20)?.try_into().ok()?) as usize;
+    if cd_offset < 32 || bytes.get(cd_offset - 16..cd_offset)? != b"APK Sig Block 42" {
+        return None;
+    }
+    let block_size =
+        u64::from_le_bytes(bytes.get(cd_offset - 24..cd_offset - 16)?.try_into().ok()?) as usize;
+    if block_size < 24 || block_size > cd_offset - 8 {
+        return None;
+    }
+    let start = cd_offset - block_size - 8;
+    bytes.get(start..cd_offset).map(<[u8]>::to_vec)
+}
+
+fn insert_signing_block(bytes: &[u8], block: &[u8]) -> Result<Vec<u8>> {
+    let eocd = find_eocd_bytes(bytes).context("APK has no EOCD")?;
+    let cd_offset = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    if cd_offset > bytes.len() {
+        bail!("invalid central directory offset");
+    }
+    let mut output = Vec::with_capacity(bytes.len() + block.len());
+    output.extend_from_slice(&bytes[..cd_offset]);
+    output.extend_from_slice(block);
+    output.extend_from_slice(&bytes[cd_offset..]);
+    let new_eocd = eocd + block.len();
+    let new_cd = u32::try_from(cd_offset + block.len()).context("APK too large")?;
+    output[new_eocd + 16..new_eocd + 20].copy_from_slice(&new_cd.to_le_bytes());
+    Ok(output)
+}
+
+fn find_eocd_bytes(bytes: &[u8]) -> Option<usize> {
+    let start = bytes.len().saturating_sub(65_557);
+    (start..bytes.len().saturating_sub(3))
+        .rev()
+        .find(|offset| bytes.get(*offset..*offset + 4) == Some(b"PK\x05\x06"))
 }
 
 fn same_apk_payload(signed: &Path, unsigned: &Path) -> Result<bool> {

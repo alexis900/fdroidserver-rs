@@ -1442,6 +1442,23 @@ fn lint_output_matches_upstream() {
     assert!(!upstream_output.status.success());
 }
 
+fn strip_apk_signing_block(bytes: &[u8]) -> Vec<u8> {
+    let eocd = (0..bytes.len().saturating_sub(3))
+        .rev()
+        .find(|offset| bytes.get(*offset..*offset + 4) == Some(b"PK\x05\x06"))
+        .unwrap();
+    let cd_offset = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[cd_offset - 16..cd_offset], b"APK Sig Block 42");
+    let block_size =
+        u64::from_le_bytes(bytes[cd_offset - 24..cd_offset - 16].try_into().unwrap()) as usize;
+    let start = cd_offset - block_size - 8;
+    let mut output = bytes[..start].to_vec();
+    output.extend_from_slice(&bytes[cd_offset..]);
+    let new_eocd = eocd - (cd_offset - start);
+    output[new_eocd + 16..new_eocd + 20].copy_from_slice(&(start as u32).to_le_bytes());
+    output
+}
+
 fn static_server(root: PathBuf) -> u16 {
     use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1827,7 +1844,12 @@ fn verify_reproducible_build_matches_upstream() {
         let root = dir.path().join(prefix).join("work");
         std::fs::create_dir_all(root.join("unsigned")).unwrap();
         std::fs::create_dir_all(root.join("tmp")).unwrap();
-        std::fs::copy(&apk, root.join("unsigned").join(name)).unwrap();
+        let signed = std::fs::read(&apk).unwrap();
+        std::fs::write(
+            root.join("unsigned").join(name),
+            strip_apk_signing_block(&signed),
+        )
+        .unwrap();
         std::fs::copy(&apk, root.join("tmp").join(name)).unwrap();
         roots.push(root);
     }
