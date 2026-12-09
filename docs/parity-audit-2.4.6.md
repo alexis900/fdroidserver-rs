@@ -193,7 +193,7 @@ therefore client behavior. This is G3.
 | G14 | Build sandbox fails open | Fixed: `BuildSandbox::ensure_available` aborts when `bwrap` is missing (#10) | Resolved |
 | G15 | `signer-index.jar` not byte-identical | `jarsigner` embeds time and JDK `Created-By`; two upstream runs differ | `COMPATIBILITY_EXCEPTION` |
 | G16 | `server`/`search`/`signapk` are not upstream commands | Extension commands | `COMPATIBILITY_EXCEPTION` |
-| G17 | Upstream pytest suite not ported | 739 upstream tests; Rust has 123 tests | P1 (test infrastructure) |
+| G17 | Upstream pytest suite not ported | 739 upstream tests; Rust has 124 tests | P1 (test infrastructure) |
 | G18 | Error/exit-code parity not systematic | Ad-hoc assertions; no matrix of invalid inputs | P2 |
 | G19 | Interruption/concurrency tests missing | No crash-during-publish/diff tests | P2 |
 | G20 | `archive_older`/archive repository not implemented | Upstream moves old APKs to `archive/` | P2 |
@@ -291,7 +291,7 @@ Existing harnesses:
 
 - `crates/fdroidserver-cli/tests/upstream_fixture.rs` (19 differential tests).
 - `tests/parity_options.rs` (CLI option surface).
-- Per-command behavioral tests (123 tests total).
+- Per-command behavioral tests (124 tests total).
 
 Planned additions:
 
@@ -309,5 +309,5 @@ cargo run -q -p purity-check -- --root .
 cargo test --workspace
 ```
 
-Result at baseline `7f43a3d`: all green, 123 Rust tests, 19 differential tests.
+Result at baseline `7f43a3d`: all green, 124 Rust tests, 19 differential tests.
 A green run without the fixtures above exercises only the non-oracle paths.
