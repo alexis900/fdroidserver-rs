@@ -161,6 +161,7 @@ Builds:
             "--apksigner",
             &apksigner,
             "--no-refresh",
+            "--scan-binary",
         ])
         .env("PATH", path)
         .env("BUILD_LEAK_TOKEN", "leaked")
@@ -229,4 +230,40 @@ Builds:
         .unwrap();
     assert_eq!(version["manifest"]["versionCode"], 1);
     assert_eq!(version["manifest"]["versionName"], "1.0");
+}
+
+#[test]
+fn build_scanner_blocks_tracking_libraries_unless_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let metadata = dir.path().join("metadata");
+    std::fs::create_dir_all(source.join("libs")).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::write(
+        source.join("libs/libtracking.so"),
+        b"\x7fELF....com/crashlytics/Fabric",
+    )
+    .unwrap();
+    std::fs::write(
+        metadata.join("io.example.scan.yml"),
+        "Name: Scan\nSummary: Scan\nDescription: Scan app\nLicense: MIT\nCategories:\n  - Development\nBuilds:\n  - versionName: '1.0'\n    versionCode: 1\n    build: echo hi\n    output: app.apk\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "build",
+            "io.example.scan",
+            "--source",
+            source.to_str().unwrap(),
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--repo",
+            dir.path().join("repo").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("scanner found"), "{stderr}");
+    assert!(stderr.contains("com.crashlytics"), "{stderr}");
 }

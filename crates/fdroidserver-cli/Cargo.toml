@@ -22,6 +22,7 @@ fdroidserver-build = { path = "../fdroidserver-build" }
 fdroidserver-index = { path = "../fdroidserver-index" }
 fdroidserver-mirror = { path = "../fdroidserver-mirror" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
+image.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 regex.workspace = true
@@ -39,6 +40,7 @@ zip.workspace = true
 workspace = true
 
 [dev-dependencies]
+image.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tempfile = "3.27.0"

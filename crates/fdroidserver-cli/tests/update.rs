@@ -197,3 +197,46 @@ fn update_delete_unknown_removes_apks_without_metadata() {
     assert!(!output.status.success());
     assert!(!path.exists());
 }
+
+#[test]
+fn update_icons_resizes_oversized_pngs() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let icons = repo.join("icons-160");
+    std::fs::create_dir_all(&icons).unwrap();
+    let image = image::RgbaImage::from_pixel(100, 100, image::Rgba([1, 2, 3, 255]));
+    image.save(icons.join("app.png")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["update", "--icons", "--repo", repo.to_str().unwrap()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let resized = image::open(icons.join("app.png")).unwrap();
+    assert_eq!((resized.width(), resized.height()), (48, 48));
+    assert!(!repo.join("index-v2.json").exists());
+}
+
+#[test]
+fn update_create_key_writes_native_key_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["update", "--create-key", "--repo", repo.to_str().unwrap()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.path().join("keystore.pem").is_file());
+    assert!(dir.path().join("keystore.cert.pem").is_file());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("fingerprint="));
+}

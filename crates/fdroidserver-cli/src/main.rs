@@ -427,7 +427,7 @@ struct ImportArgs {
     #[arg(long)]
     force: bool,
     /// Do not add a disable: marker to the generated build entry.
-    #[arg(long, alias = "omit-disable")]
+    #[arg(long, visible_alias = "omit-disable")]
     no_disable: bool,
     #[arg(short = 'w', long)]
     wiki: bool,
@@ -1994,6 +1994,22 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
         Some(subdir) => source.join(subdir),
         None => source.clone(),
     };
+    if !args.skip_scan {
+        let mut findings = Vec::new();
+        scan_directory(&workdir, &workdir, &[], true, &mut findings, 0)?;
+        if !findings.is_empty() && !args.force {
+            for finding in &findings {
+                eprintln!(
+                    "scanner: {}: {} ({})",
+                    finding.path, finding.anti_feature, finding.signature
+                );
+            }
+            bail!(
+                "scanner found {} issue(s); use --skip-scan to build anyway",
+                findings.len()
+            );
+        }
+    }
     for step in [
         recipe.init.as_deref(),
         recipe.prebuild.as_deref(),
@@ -2018,6 +2034,22 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
         .repo
         .join(format!("{}_{}.apk", package, recipe.version_code));
     std::fs::copy(&output, &destination)?;
+    if args.scan_binary {
+        let mut findings = Vec::new();
+        scan_apk(&destination, &mut findings)?;
+        if !findings.is_empty() && !args.force {
+            for finding in &findings {
+                eprintln!(
+                    "scanner: {}: {} ({})",
+                    finding.path, finding.anti_feature, finding.signature
+                );
+            }
+            bail!(
+                "built APK contains {} known non-free signature(s)",
+                findings.len()
+            );
+        }
+    }
 
     let verifier = CommandApkVerifier::new(
         args.aapt2.clone(),
@@ -5811,6 +5843,81 @@ fn run_command(args: &[&str], workdir: &Path, env: &BTreeMap<String, String>) ->
     Ok(())
 }
 
+fn resize_all_icons(repo: &Path) -> Result<()> {
+    for density in [65534u32, 640, 480, 320, 240, 160, 120] {
+        let directory = if density == 65534 {
+            repo.join("icons")
+        } else {
+            repo.join(format!("icons-{density}"))
+        };
+        if !directory.is_dir() {
+            continue;
+        }
+        let max = (density * 48 / 160).max(1);
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("png") {
+                continue;
+            }
+            let Ok(image) = image::open(&path) else {
+                eprintln!("warning: could not read icon {}", path.display());
+                continue;
+            };
+            if image.width() <= max && image.height() <= max {
+                continue;
+            }
+            let resized = image.resize(max, max, image::imageops::FilterType::Lanczos3);
+            resized
+                .save(&path)
+                .with_context(|| format!("writing {}", path.display()))?;
+            println!(
+                "resized {} to {}x{}",
+                path.display(),
+                resized.width(),
+                resized.height()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn create_repo_key() -> Result<()> {
+    let key_path = Path::new("keystore.pem");
+    let cert_path = Path::new("keystore.cert.pem");
+    if key_path.exists() || cert_path.exists() {
+        bail!("refusing to overwrite an existing signing key");
+    }
+    let mut params = rcgen::CertificateParams::default();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "fdroidserver");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::OrganizationalUnitName, "F-Droid");
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now - time::Duration::days(1);
+    params.not_after = now + time::Duration::days(3650);
+    let private_key =
+        rsa::PrivateKey::new(&mut rand::rngs::SysRng, 2048).context("generating RSA key")?;
+    let key_pem = private_key
+        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+        .context("encoding private key")?;
+    let key_pair = rcgen::KeyPair::from_pem(&key_pem).context("loading generated key")?;
+    let certificate = params
+        .self_signed(&key_pair)
+        .context("creating self-signed certificate")?;
+    write_private_file(key_path, key_pem.as_bytes())?;
+    std::fs::write(cert_path, certificate.pem())?;
+    let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&certificate.pem())
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    println!(
+        "created {} and {} fingerprint={fingerprint}",
+        key_path.display(),
+        cert_path.display()
+    );
+    Ok(())
+}
+
 fn skeleton_metadata(report: &ApkReport) -> String {
     let value = serde_yaml::Value::Mapping({
         let mut map = serde_yaml::Mapping::new();
@@ -5855,6 +5962,16 @@ async fn update(args: UpdateArgs) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(error) => return Err(error).context("reading config.yml"),
     };
+    if args.icons {
+        resize_all_icons(&args.repo)?;
+        return Ok(());
+    }
+    if args.create_key {
+        create_repo_key()?;
+        if args.address.is_none() && config.repo_url.is_none() {
+            return Ok(());
+        }
+    }
     let address = args
         .address
         .or(config.repo_url)

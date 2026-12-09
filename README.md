@@ -85,7 +85,11 @@ APK management flags:
 - `--delete-unknown`: delete APKs with no metadata;
 - `--pretty`, `--clean`, `--nosign`, `--allow-disabled-algorithms`: accepted for
   CLI compatibility (JSON is always pretty, APKs are always reprocessed,
-  `update` never signs and legacy signature algorithms are rejected).
+  `update` never signs and legacy signature algorithms are rejected);
+- `--icons`: resizes oversized PNGs in `icons/` and `icons-<density>/` to
+  `density*48/160` pixels and exits;
+- `--create-key`: generates a native RSA key pair (`keystore.pem`,
+  `keystore.cert.pem`) when none exists and prints its fingerprint.
 
 `--mirror` (repeatable) writes `repo.mirrors` in `index-v2` and the URL list in
 `index-v1` (excluding the primary address).
@@ -105,7 +109,9 @@ Supported recipe fields: `versionName`, `versionCode`, `commit`, `subdir`,
 is cloned into `build/<package>` and `commit` is checked out. `srclibs` are
 cloned into `build/srclibs/<name>` and exported as `SRCLIB_<NAME>`; `$$name$$`
 is substituted in commands. Existing clones are refreshed with `git fetch`
-unless `--no-refresh` is passed. (`--servergitmirror` is not an upstream build
+unless `--no-refresh` is passed. Recipe steps are preceded by the source
+scanner unless `--skip-scan` is used; `--scan-binary` scans the built APK for
+known non-free signatures and fails unless `--force` is set. (`--servergitmirror` is not an upstream build
 flag; `servergitmirrors` remains repository configuration.)
 
 The recipe sees `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` and
@@ -678,7 +684,7 @@ cargo test --workspace
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
 | Rust-purity CI boundary (`purity-check`) | Implemented |
-| Upstream CLI option surface (global flags and short options) | Implemented |
+| Upstream CLI option surface (global flags, short options, parity test) | Implemented |
 
 | External tools (`git`, `rsync`, `gpg`, Android SDK) | Explicitly out of scope for the Rust runtime |
 
