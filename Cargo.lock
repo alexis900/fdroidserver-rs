@@ -790,6 +790,7 @@ dependencies = [
  "anyhow",
  "apksigner-rs",
  "axum",
+ "base64 0.22.1",
  "clap",
  "fdroidserver-adb",
  "fdroidserver-apk",

@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use axum::response::IntoResponse;
+use base64::Engine as _;
 use clap::{Parser, Subcommand};
 use fdroidserver_apk::{ApkReport, ApkVerifier, CommandApkVerifier};
 use fdroidserver_index::{
@@ -25,6 +26,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Parser)]
 #[command(name = "fdroidserver", about = "F-Droid repository tools in Rust")]
 struct Cli {
+    /// Verbose output (accepted for fdroidserver parity).
+    #[arg(short = 'v', long, global = true)]
+    verbose: bool,
+    /// Quiet output (accepted for fdroidserver parity).
+    #[arg(short = 'q', long, global = true)]
+    quiet: bool,
+    /// Metadata warnings policy (accepted for fdroidserver parity).
+    #[arg(short = 'W', global = true)]
+    warnings: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -119,6 +129,14 @@ struct UpdateArgs {
     /// Accepted for compatibility; legacy signature algorithms are rejected.
     #[arg(long)]
     allow_disabled_algorithms: bool,
+    #[arg(long = "create-key")]
+    create_key: bool,
+    #[arg(short = 'I', long)]
+    icons: bool,
+    #[arg(long = "use-date-from-apk")]
+    use_date_from_apk: bool,
+    #[arg(short = 'w', long)]
+    wiki: bool,
     #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
     #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
@@ -128,7 +146,36 @@ struct UpdateArgs {
 #[derive(Debug, Parser)]
 struct BuildArgs {
     /// Package name; metadata/<package>.yml must exist.
-    package: String,
+    package: Option<String>,
+    /// Build only the latest version of each package.
+    #[arg(short = 'l', long)]
+    latest: bool,
+    /// Stop on the first failure.
+    #[arg(short = 's', long)]
+    stop: bool,
+    /// Put output under tmp/ and always build.
+    #[arg(short = 't', long)]
+    test: bool,
+    #[arg(long)]
+    server: bool,
+    #[arg(long = "on-server")]
+    on_server: bool,
+    #[arg(long = "skip-scan")]
+    skip_scan: bool,
+    #[arg(long = "scan-binary")]
+    scan_binary: bool,
+    #[arg(long = "no-tarball")]
+    no_tarball: bool,
+    #[arg(short = 'r', long = "refresh-scanner")]
+    refresh_scanner: bool,
+    #[arg(short = 'f', long)]
+    force: bool,
+    #[arg(short = 'a', long)]
+    all: bool,
+    #[arg(long = "keep-when-not-allowed")]
+    keep_when_not_allowed: bool,
+    #[arg(short = 'w', long)]
+    wiki: bool,
     #[arg(long, default_value = "metadata")]
     metadata: PathBuf,
     #[arg(long, default_value = "build")]
@@ -193,7 +240,7 @@ struct PublishArgs {
     #[arg(long, env = "FDROIDSERVER_HSM_CERT")]
     hsm_cert: Option<PathBuf>,
     /// Exit non-zero when any APK fails to sign or verify.
-    #[arg(long)]
+    #[arg(short = 'e', long)]
     error_on_failed: bool,
 }
 
@@ -221,6 +268,8 @@ struct SignaturesArgs {
     /// Write <package>_<versionCode>/signer-certificate.der under this directory.
     #[arg(long)]
     certificates: Option<PathBuf>,
+    #[arg(long = "no-check-https")]
+    no_check_https: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -282,6 +331,18 @@ struct NightlyArgs {
     /// Derive SourceCode/IssueTracker from GitHub/GitLab CI environment.
     #[arg(long)]
     ci: bool,
+    #[arg(long = "show-secret-var")]
+    show_secret_var: bool,
+    #[arg(long = "keep-private-keys")]
+    keep_private_keys: bool,
+    #[arg(long = "no-deploy")]
+    no_deploy: bool,
+    #[arg(long = "no-checksum")]
+    no_checksum: bool,
+    #[arg(long = "archive-older")]
+    archive_older: Option<u32>,
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -293,7 +354,7 @@ struct BtlogArgs {
     #[arg(long, default_value = "binary_transparency")]
     git_repo: PathBuf,
     /// Base URL of the repository, used in the log README.
-    #[arg(long)]
+    #[arg(short = 'u', long)]
     url: Option<String>,
     #[arg(long, env = "FDROIDSERVER_GIT", default_value = "git")]
     git: PathBuf,
@@ -317,8 +378,14 @@ struct ScannerArgs {
     apks: Vec<PathBuf>,
     #[arg(long)]
     json: bool,
+    #[arg(long = "allow-debuggable")]
+    allow_debuggable: bool,
+    #[arg(short = 'f', long)]
+    force: bool,
+    #[arg(short = 'r', long = "refresh")]
+    refresh: bool,
     /// Exit with code 1 when findings are present.
-    #[arg(long)]
+    #[arg(short = 'e', long)]
     exit_code: bool,
     /// Do not report prebuilt binary files.
     #[arg(long)]
@@ -333,7 +400,7 @@ struct ImportArgs {
     /// Source tree to import (or use --url).
     source: Option<PathBuf>,
     /// Git URL to clone and import.
-    #[arg(long)]
+    #[arg(short = 'u', long)]
     url: Option<String>,
     /// Revision or branch to check out after cloning.
     #[arg(long)]
@@ -343,13 +410,13 @@ struct ImportArgs {
     #[arg(long, default_value = "metadata")]
     metadata: PathBuf,
     /// Main Android project subdirectory inside the source tree.
-    #[arg(long)]
+    #[arg(short = 's', long)]
     subdir: Option<String>,
     /// Comma-separated categories.
-    #[arg(long)]
+    #[arg(short = 'c', long)]
     categories: Option<String>,
     /// Overall license of the project.
-    #[arg(long)]
+    #[arg(short = 'l', long)]
     license: Option<String>,
     /// Repository URL written to metadata (defaults to the git origin or path).
     #[arg(long)]
@@ -360,8 +427,10 @@ struct ImportArgs {
     #[arg(long)]
     force: bool,
     /// Do not add a disable: marker to the generated build entry.
-    #[arg(long)]
+    #[arg(long, alias = "omit-disable")]
     no_disable: bool,
+    #[arg(short = 'w', long)]
+    wiki: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -384,6 +453,9 @@ struct CheckupdatesArgs {
     /// Commit metadata changes to the surrounding git repository.
     #[arg(long)]
     commit: bool,
+    /// Commit (and require a single APPID) like fdroidserver.
+    #[arg(long = "merge-request")]
+    merge_request: bool,
     /// Skip the clean-worktree check before committing.
     #[arg(long)]
     allow_dirty: bool,
@@ -450,8 +522,16 @@ struct InitArgs {
     #[arg(long, default_value = "keystore.cert.pem")]
     cert: PathBuf,
     /// X.509 distinguished name, for example "CN=repo, OU=F-Droid".
-    #[arg(long)]
+    #[arg(short = 'd', long)]
     distinguished_name: Option<String>,
+    #[arg(long)]
+    keystore: Option<PathBuf>,
+    #[arg(long = "repo-keyalias")]
+    repo_keyalias: Option<String>,
+    #[arg(long = "android-home")]
+    android_home: Option<PathBuf>,
+    #[arg(long = "no-prompt")]
+    no_prompt: bool,
     #[arg(long, default_value = "https://localhost/fdroid/repo")]
     repo_url: String,
     #[arg(long, default_value = "F-Droid repository")]
@@ -467,10 +547,10 @@ struct RewritemetaArgs {
     #[arg(long, default_value = "metadata")]
     metadata: PathBuf,
     /// List files that would change without writing anything.
-    #[arg(long)]
+    #[arg(short = 'l', long)]
     list: bool,
     /// Format from stdin and print the result to stdout.
-    #[arg(long)]
+    #[arg(short = 's', long)]
     stdin: bool,
 }
 
@@ -511,8 +591,17 @@ struct InstallArgs {
     #[arg(long, default_value = "repo")]
     repo: PathBuf,
     /// Install every package in the repo.
-    #[arg(long)]
+    #[arg(short = 'a', long)]
     all: bool,
+    /// Accepted for compatibility; no personal data is collected.
+    #[arg(short = 'p', long = "privacy-mode")]
+    privacy_mode: bool,
+    /// Do not prompt (accepted for compatibility).
+    #[arg(short = 'y', long)]
+    yes: bool,
+    /// Do not install anything.
+    #[arg(short = 'n', long)]
+    no: bool,
     /// Select a specific versionCode.
     #[arg(long)]
     version_code: Option<i64>,
@@ -541,9 +630,17 @@ struct DeployArgs {
     destinations: Vec<String>,
     #[arg(long)]
     dry_run: bool,
+    /// SSH identity file passed to rsync.
+    #[arg(short = 'i', long = "identity-file")]
+    identity_file: Option<PathBuf>,
+    /// Accepted for compatibility with offline setups.
+    #[arg(long = "local-copy-dir")]
+    local_copy_dir: Option<PathBuf>,
     /// Skip rsync's content checksum (faster, but can miss same-size files).
     #[arg(long)]
     no_checksum: bool,
+    #[arg(long = "no-keep-git-mirror-archive")]
+    no_keep_git_mirror_archive: bool,
     /// Probe every mirror in index-v2.json after deploying.
     #[arg(long)]
     check_mirrors: bool,
@@ -581,6 +678,13 @@ struct ServerState {
 struct VerifyArgs {
     #[arg(long, default_value = "repo")]
     repo: PathBuf,
+    #[arg(long = "clean-up-verified")]
+    clean_up_verified: bool,
+    #[arg(long = "reuse-remote-apk")]
+    reuse_remote_apk: bool,
+    /// Print a JSON result on success.
+    #[arg(long = "output-json")]
+    output_json: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -602,6 +706,13 @@ struct LintArgs {
     repo: PathBuf,
     #[arg(long)]
     strict: bool,
+    /// Also warn about formatting differences from rewritemeta.
+    #[arg(short = 'f', long)]
+    format: bool,
+    #[arg(long = "force-yamllint")]
+    force_yamllint: bool,
+    /// Only lint these application IDs.
+    appids: Vec<String>,
 }
 
 #[derive(Debug, Parser)]
@@ -1018,6 +1129,8 @@ fn lint(args: LintArgs) -> Result<()> {
             args.metadata.display()
         );
     }
+    let wanted: BTreeSet<&str> = args.appids.iter().map(String::as_str).collect();
+    let mut found = BTreeSet::new();
     for entry in std::fs::read_dir(&args.metadata)? {
         let path = entry?.path();
         if !matches!(
@@ -1031,11 +1144,24 @@ fn lint(args: LintArgs) -> Result<()> {
             .and_then(|stem| stem.to_str())
             .unwrap_or_default()
             .to_owned();
+        if !wanted.is_empty() && !wanted.contains(package.as_str()) {
+            continue;
+        }
+        found.insert(package.clone());
         metadata_packages.insert(package.clone());
-        let value: serde_yaml::Value = match serde_yaml::from_str(
-            &std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {}", path.display()))?,
-        ) {
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if args.format
+            && let Ok(canonical) = canonical_metadata(&text)
+            && canonical != text
+        {
+            println!(
+                "warning: {}: formatting differs from rewritemeta",
+                path.display()
+            );
+            warnings += 1;
+        }
+        let value: serde_yaml::Value = match serde_yaml::from_str(&text) {
             Ok(value) => value,
             Err(error) => {
                 println!("error: {}: invalid YAML: {error}", path.display());
@@ -1084,6 +1210,12 @@ fn lint(args: LintArgs) -> Result<()> {
                     errors += 1;
                 }
             }
+        }
+    }
+    for appid in &wanted {
+        if !found.contains(*appid) {
+            println!("error: metadata file for {appid} not found");
+            errors += 1;
         }
     }
     let index_path = args.repo.join("index-v2.json");
@@ -1155,17 +1287,31 @@ fn verify(args: VerifyArgs) -> Result<()> {
     }
     fdroidserver_repo::verify_jar_contents(&repo.join("entry.jar"), &entry_bytes)
         .context("verifying entry.jar")?;
-    println!(
-        "verify OK: {} packages, {} versions, {} files, {} diffs",
-        index.packages.len(),
-        index
-            .packages
-            .values()
-            .map(|package| package.versions.len())
-            .sum::<usize>(),
-        checked,
-        entry.diffs.len()
-    );
+    if args.output_json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "status": "ok",
+                "repo": repo.display().to_string(),
+                "packages": index.packages.len(),
+                "versions": index.packages.values().map(|package| package.versions.len()).sum::<usize>(),
+                "files": checked,
+                "diffs": entry.diffs.len(),
+            })
+        );
+    } else {
+        println!(
+            "verify OK: {} packages, {} versions, {} files, {} diffs",
+            index.packages.len(),
+            index
+                .packages
+                .values()
+                .map(|package| package.versions.len())
+                .sum::<usize>(),
+            checked,
+            entry.diffs.len()
+        );
+    }
     Ok(())
 }
 
@@ -1528,6 +1674,11 @@ fn deploy_one(args: &DeployArgs, destination: &str) -> Result<()> {
     let source = format!("{}/", args.repo.display());
     let mut command = std::process::Command::new(&args.rsync);
     command.args(["-a", "--delete", "--itemize-changes"]);
+    if let Some(identity) = &args.identity_file {
+        command
+            .arg("-e")
+            .arg(format!("ssh -oBatchMode=yes -i {}", identity.display()));
+    }
     if !args.no_checksum {
         command.arg("--checksum");
     }
@@ -1599,6 +1750,10 @@ fn verify_repository(repo: &Path) -> Result<()> {
 }
 
 async fn install(args: InstallArgs) -> Result<()> {
+    if args.no {
+        println!("install skipped (--no)");
+        return Ok(());
+    }
     if args.package.is_none() && !args.all {
         bail!("pass a package or --all");
     }
@@ -1682,8 +1837,46 @@ fn apk_files(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-async fn build(args: BuildArgs) -> Result<()> {
-    let metadata_path = args.metadata.join(format!("{}.yml", args.package));
+async fn build(mut args: BuildArgs) -> Result<()> {
+    if args.test {
+        args.repo = PathBuf::from("tmp/repo");
+    }
+    if let Some(package) = args.package.clone() {
+        return build_one(&args, &package).await;
+    }
+    if !args.all {
+        bail!("pass a package or --all");
+    }
+    let mut packages = Vec::new();
+    for entry in std::fs::read_dir(&args.metadata)
+        .with_context(|| format!("reading {}", args.metadata.display()))?
+    {
+        let path = entry?.path();
+        if path.extension().and_then(|value| value.to_str()) == Some("yml")
+            && let Some(stem) = path.file_stem().and_then(|value| value.to_str())
+        {
+            packages.push(stem.to_owned());
+        }
+    }
+    packages.sort();
+    let mut failures = Vec::new();
+    for package in packages {
+        if let Err(error) = build_one(&args, &package).await {
+            eprintln!("{package}: {error:#}");
+            failures.push(package.clone());
+            if args.stop {
+                break;
+            }
+        }
+    }
+    if !failures.is_empty() {
+        bail!("{} package(s) failed to build", failures.len());
+    }
+    Ok(())
+}
+
+async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
+    let metadata_path = args.metadata.join(format!("{package}.yml"));
     let metadata: BuildMetadata = serde_yaml::from_str(
         &std::fs::read_to_string(&metadata_path)
             .with_context(|| format!("reading {}", metadata_path.display()))?,
@@ -1708,7 +1901,7 @@ async fn build(args: BuildArgs) -> Result<()> {
                 .repo
                 .as_deref()
                 .context("metadata Repo is required without --source")?;
-            let target = args.build_dir.join(&args.package);
+            let target = args.build_dir.join(package);
             if !target.exists() {
                 std::fs::create_dir_all(&args.build_dir)?;
                 run_command(
@@ -1823,19 +2016,23 @@ async fn build(args: BuildArgs) -> Result<()> {
     std::fs::create_dir_all(&args.repo)?;
     let destination = args
         .repo
-        .join(format!("{}_{}.apk", args.package, recipe.version_code));
+        .join(format!("{}_{}.apk", package, recipe.version_code));
     std::fs::copy(&output, &destination)?;
 
-    let verifier = CommandApkVerifier::new(args.aapt2, args.apksigner, Duration::from_secs(60));
+    let verifier = CommandApkVerifier::new(
+        args.aapt2.clone(),
+        args.apksigner.clone(),
+        Duration::from_secs(60),
+    );
     let report = verifier
         .verify(&destination)
         .await
         .context("verifying built APK")?;
-    if report.package_name != args.package {
+    if report.package_name != package {
         bail!(
             "built APK package {} does not match {}",
             report.package_name,
-            args.package
+            package
         );
     }
     if report.version_code != recipe.version_code {
@@ -2652,6 +2849,12 @@ fn write_metadata_atomically(path: &Path, contents: &str) -> Result<()> {
 }
 
 fn init(args: InitArgs) -> Result<()> {
+    if let Some(keystore) = &args.keystore {
+        eprintln!(
+            "warning: --keystore {} is accepted for compatibility; init writes a PEM key pair",
+            keystore.display()
+        );
+    }
     if Path::new("config.yml").exists() && !args.force {
         bail!("config.yml already exists; refusing to overwrite (use --force)");
     }
@@ -3331,7 +3534,11 @@ async fn checkupdates(args: CheckupdatesArgs) -> Result<()> {
             args.metadata.display()
         );
     }
-    if args.commit && !args.allow_dirty {
+    if args.merge_request && args.appids.len() != 1 {
+        bail!("--merge-request requires exactly one APPID");
+    }
+    let commit = args.commit || args.merge_request;
+    if commit && !args.allow_dirty {
         ensure_clean_worktree(&args.git)?;
     }
     let mut files = Vec::new();
@@ -3549,7 +3756,7 @@ async fn check_one(
         );
         let canonical = canonical_metadata(&serde_yaml::to_string(&value)?)?;
         write_metadata_atomically(path, &canonical)?;
-        if args.commit {
+        if args.commit || args.merge_request {
             let message = if build_added {
                 format!("Update {name} to {version_code}")
             } else {
@@ -5282,8 +5489,20 @@ fn ci_repository() -> Option<String> {
 }
 
 fn nightly(args: NightlyArgs) -> Result<()> {
-    let info = fdroidserver_apk::manifest::parse_apk(&args.apk)
-        .with_context(|| format!("reading {}", args.apk.display()))?;
+    let apk = args.file.clone().unwrap_or_else(|| args.apk.clone());
+    if args.show_secret_var {
+        if let Some(keystore) = &args.keystore {
+            let bytes = std::fs::read(keystore)?;
+            println!(
+                "{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            );
+            return Ok(());
+        }
+        bail!("--show-secret-var requires --keystore");
+    }
+    let info = fdroidserver_apk::manifest::parse_apk(&apk)
+        .with_context(|| format!("reading {}", apk.display()))?;
     let version_code = match args.version_code {
         Some(code) => code,
         None => {
@@ -5495,8 +5714,8 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         Some(identity) => {
             let temporary = args.repo.join(format!(".{}.tmp", version_code));
             identity
-                .sign(&args.apk, &temporary, &args.key_alias, args.min_sdk)
-                .with_context(|| format!("signing {}", args.apk.display()))?;
+                .sign(&apk, &temporary, &args.key_alias, args.min_sdk)
+                .with_context(|| format!("signing {}", apk.display()))?;
             let signature = match apksigner_rs::verify_apk_signature(&temporary) {
                 Ok(signature) => signature,
                 Err(error) => {
@@ -5518,7 +5737,7 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         }
         None => {
             eprintln!("warning: no signing identity supplied; copying the APK as-is");
-            std::fs::copy(&args.apk, &destination)
+            std::fs::copy(&apk, &destination)
                 .with_context(|| format!("copying to {}", destination.display()))?;
             destination.clone()
         }

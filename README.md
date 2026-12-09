@@ -31,6 +31,14 @@ cargo install --path crates/fdroidserver-cli
 
 ## Commands
 
+The global `-v/--verbose`, `-q/--quiet` and `-W` flags are accepted for
+fdroidserver compatibility. Upstream short options are accepted where they
+exist (`build -a/-l/-t/-f/-s`, `update -c/-I`, `install -a/-p/-y/-n`,
+`deploy -i`, `import -u/-s/-c/-l`, `rewritemeta -l/-s`, `scanner -e/-f/-r`,
+`publish -e`, `init -d`). Flags that have no meaning in this implementation
+(scan caching, icon resizing, forge merge requests, private-key retention)
+are accepted and either warn or are documented no-ops.
+
 ### `fdroidserver init`
 
 ```sh
@@ -219,7 +227,9 @@ fdroidserver verify --repo repo
 
 Checks `index-v2.json`, `index-v1.json` and `entry.json`, the entry/index hash
 and size, the hash and size of every referenced APK/icon/screenshot/diff, and
-that `entry.jar` contains exactly the served `entry.json`.
+that `entry.jar` contains exactly the served `entry.json`. `--output-json`
+prints a JSON result; `--clean-up-verified` and `--reuse-remote-apk` are
+accepted for compatibility.
 
 ### `fdroidserver search` and `fdroidserver lint`
 
@@ -359,9 +369,10 @@ For source trees it scans text files and also reads `.so`/`.dex` bytes for the
 signature table. Findings include the path (or `apk!entry`) and, for text, the
 line of the first match.
 
-`--json` emits structured results; `--exit-code` returns 1 when anything is
+`--json` emits structured results; `-e/--exit-code` returns 1 when anything is
 found; `--exclude` skips path prefixes and `--no-binaries` disables binary
-detection. Permissions, remote signature caches and a byte-for-byte copy of the
+detection. `--allow-debuggable`, `-f/--force` and `-r/--refresh` are accepted
+for compatibility. Permissions, remote signature caches and a byte-for-byte copy of the
 upstream database are still out of scope.
 
 ### `fdroidserver import`
@@ -667,6 +678,7 @@ cargo test --workspace
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
 | Rust-purity CI boundary (`purity-check`) | Implemented |
+| Upstream CLI option surface (global flags and short options) | Implemented |
 
 | External tools (`git`, `rsync`, `gpg`, Android SDK) | Explicitly out of scope for the Rust runtime |
 

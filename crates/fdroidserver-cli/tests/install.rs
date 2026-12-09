@@ -146,3 +146,13 @@ fn install_uses_native_adb_and_checks_version_code() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("versionCode"));
 }
+
+#[test]
+fn install_no_skips_without_touching_adb() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["install", "--no"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("install skipped"));
+}

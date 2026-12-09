@@ -57,3 +57,47 @@ fn lint_accepts_valid_metadata_and_rejects_missing_fields() {
     let output = run(&metadata, &repo, true);
     assert!(!output.status.success());
 }
+
+#[test]
+fn lint_reports_formatting_and_filters_appids() {
+    let dir = tempfile::tempdir().unwrap();
+    let metadata = dir.path().join("metadata");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(
+        metadata.join("io.example.format.yml"),
+        "Summary: Format app\nName: Format\nDescription: Format description\nLicense: MIT\nCategories:\n  - Productivity\nSourceCode: https://example.org\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "lint",
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--format",
+            "io.example.format",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("formatting differs from rewritemeta"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "lint",
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "io.example.missing",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+}

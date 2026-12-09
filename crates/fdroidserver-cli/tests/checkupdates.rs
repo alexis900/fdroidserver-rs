@@ -413,3 +413,26 @@ fn checkupdates_auto_generates_builds_and_commits() {
         Some(1)
     );
 }
+
+#[test]
+fn checkupdates_merge_request_requires_one_appid() {
+    let dir = tempfile::tempdir().unwrap();
+    let metadata_dir = dir.path().join("metadata");
+    metadata(
+        &metadata_dir,
+        "io.example.one",
+        "Name: One\nSummary: One\nDescription: One\nLicense: MIT\nCategories:\n  - Development\nUpdateCheckMode: None\n",
+    );
+    metadata(
+        &metadata_dir,
+        "io.example.two",
+        "Name: Two\nSummary: Two\nDescription: Two\nLicense: MIT\nCategories:\n  - Development\nUpdateCheckMode: None\n",
+    );
+    let output = checkupdates(&metadata_dir, &["--merge-request"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("exactly one APPID"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

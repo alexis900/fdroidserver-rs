@@ -103,3 +103,29 @@ fn verify_checks_files_hashes_and_entry_jar() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("entry.jar"));
 }
+
+#[test]
+fn verify_outputs_json() {
+    let (Some(apk), Some(aapt2), Some(apksigner)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: APK or Android build-tools env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = prepare(dir.path(), &apk, &aapt2, &apksigner);
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["verify", "--repo", repo.to_str().unwrap(), "--output-json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["packages"], 1);
+}
