@@ -26,11 +26,14 @@ pub enum BuildError {
 
 /// Describes how build recipes are executed.
 ///
-/// `bwrap` is `None` only when the sandbox is explicitly disabled or when no
-/// bubblewrap binary can be found in `PATH`.
+/// `bwrap` is `None` when the sandbox is explicitly disabled and may also be
+/// `None` when bubblewrap was requested but cannot be found. In the latter
+/// case [`BuildSandbox::ensure_available`] and [`BuildSandbox::run_script`]
+/// fail closed instead of running the recipe unsandboxed.
 #[derive(Debug, Clone)]
 pub struct BuildSandbox {
     bwrap: Option<PathBuf>,
+    requested: bool,
     home: Option<PathBuf>,
     allow_ro: Vec<PathBuf>,
     allow_rw: Vec<PathBuf>,
@@ -43,15 +46,17 @@ impl BuildSandbox {
     /// `FDROIDSERVER_BUILD_ALLOW_RW` (colon-separated paths).
     pub fn from_env() -> Self {
         let mode = std::env::var("FDROIDSERVER_BUILD_SANDBOX").unwrap_or_default();
-        let bwrap = if matches!(mode.as_str(), "off" | "none" | "0") {
-            None
-        } else {
+        let requested = !matches!(mode.as_str(), "off" | "none" | "0");
+        let bwrap = if requested {
             std::env::var_os("FDROIDSERVER_BWRAP")
                 .map(PathBuf::from)
                 .or_else(|| find_in_path("bwrap"))
+        } else {
+            None
         };
         let mut sandbox = Self {
             bwrap,
+            requested,
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .filter(|home| !home.as_os_str().is_empty()),
@@ -78,12 +83,14 @@ impl BuildSandbox {
 
     pub fn with_bwrap(mut self, bwrap: impl Into<PathBuf>) -> Self {
         self.bwrap = Some(bwrap.into());
+        self.requested = true;
         self
     }
 
     /// Disables isolation. Only for environments without user namespaces.
     pub fn disabled(mut self) -> Self {
         self.bwrap = None;
+        self.requested = false;
         self
     }
 
@@ -96,7 +103,28 @@ impl BuildSandbox {
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.bwrap.is_some()
+        self.requested && self.bwrap.is_some()
+    }
+
+    /// Fails when isolation was requested but no bubblewrap binary was found.
+    ///
+    /// `--no-sandbox` / `FDROIDSERVER_BUILD_SANDBOX=off` disable the request
+    /// explicitly; a missing binary is never treated as an implicit opt-out.
+    pub fn ensure_available(&self) -> Result<(), BuildError> {
+        if !self.requested {
+            return Ok(());
+        }
+        let Some(bwrap) = &self.bwrap else {
+            return Err(BuildError::MissingSandbox(
+                "bwrap not found in PATH (set --no-sandbox or \
+                 FDROIDSERVER_BUILD_SANDBOX=off to run unsandboxed)"
+                    .to_owned(),
+            ));
+        };
+        if !bwrap.is_file() && find_in_path(bwrap.to_string_lossy().as_ref()).is_none() {
+            return Err(BuildError::MissingSandbox(bwrap.display().to_string()));
+        }
+        Ok(())
     }
 
     /// Runs `script` with `sh -eu` inside the sandbox.
@@ -107,6 +135,7 @@ impl BuildSandbox {
         env: &BTreeMap<String, String>,
     ) -> Result<Output, BuildError> {
         let script = format!("set -eu\n{script}");
+        self.ensure_available()?;
         let Some(bwrap) = &self.bwrap else {
             return Command::new("sh")
                 .arg("-c")
@@ -116,9 +145,6 @@ impl BuildSandbox {
                 .output()
                 .map_err(BuildError::Io);
         };
-        if !bwrap.is_file() && find_in_path(bwrap.to_string_lossy().as_ref()).is_none() {
-            return Err(BuildError::MissingSandbox(bwrap.display().to_string()));
-        }
         let args = self.arguments(workdir, env, &script);
         Command::new(bwrap)
             .args(args)

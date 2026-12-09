@@ -7,6 +7,17 @@ fn env(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+fn bwrap_available() -> bool {
+    if std::env::var_os("FDROIDSERVER_BWRAP").is_some() {
+        return true;
+    }
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|directory| directory.join("bwrap").is_file())
+        })
+        .unwrap_or(false)
+}
+
 fn javac_dir() -> Option<PathBuf> {
     env("FDROIDSERVER_TEST_JAVAC")
         .map(PathBuf::from)?
@@ -16,6 +27,10 @@ fn javac_dir() -> Option<PathBuf> {
 
 #[test]
 fn build_compiles_a_local_recipe_and_update_indexes_it() {
+    if !bwrap_available() {
+        eprintln!("skipping: bubblewrap is not available");
+        return;
+    }
     let Some(javac_dir) = javac_dir() else {
         eprintln!("skipping: FDROIDSERVER_TEST_JAVAC is not set");
         return;
@@ -266,4 +281,67 @@ fn build_scanner_blocks_tracking_libraries_unless_skipped() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("scanner found"), "{stderr}");
     assert!(stderr.contains("com.crashlytics"), "{stderr}");
+}
+
+#[test]
+fn build_fails_closed_when_bubblewrap_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let metadata = dir.path().join("metadata");
+    let empty_path = dir.path().join("bin");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::create_dir_all(&empty_path).unwrap();
+    std::fs::write(
+        metadata.join("io.example.nosandbox.yml"),
+        "Name: NoSandbox\nSummary: NoSandbox\nDescription: NoSandbox app\nLicense: MIT\nCategories:\n  - Development\nBuilds:\n  - versionName: '1.0'\n    versionCode: 1\n    build: touch recipe-ran\n    output: app.apk\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "build",
+            "io.example.nosandbox",
+            "--source",
+            source.to_str().unwrap(),
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--repo",
+            dir.path().join("repo").to_str().unwrap(),
+            "--build-dir",
+            dir.path().join("build").to_str().unwrap(),
+        ])
+        .env("PATH", &empty_path)
+        .env_remove("FDROIDSERVER_BWRAP")
+        .env_remove("FDROIDSERVER_BUILD_SANDBOX")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "build must fail closed: {stderr}");
+    assert!(stderr.contains("sandbox"), "{stderr}");
+    assert!(!source.join("recipe-ran").exists(), "recipe was executed");
+
+    // `--no-sandbox` is the explicit escape hatch; the recipe runs unsandboxed.
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "build",
+            "io.example.nosandbox",
+            "--source",
+            source.to_str().unwrap(),
+            "--metadata",
+            metadata.to_str().unwrap(),
+            "--repo",
+            dir.path().join("repo").to_str().unwrap(),
+            "--build-dir",
+            dir.path().join("build").to_str().unwrap(),
+            "--no-sandbox",
+        ])
+        .env_remove("FDROIDSERVER_BUILD_SANDBOX")
+        .output()
+        .unwrap();
+    assert!(
+        source.join("recipe-ran").exists(),
+        "explicit --no-sandbox did not run the recipe: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_file(source.join("recipe-ran"));
 }

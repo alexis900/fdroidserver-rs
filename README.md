@@ -7,7 +7,9 @@ verified APKs.
 It is not a complete clone of `fdroidserver` yet. It implements the repository
 and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 `verify`, `search`, `lint` and `signindex` commands. See
-[coverage](#coverage) and the [100% Rust tracking issue](https://github.com/alexis900/fdroidserver-rs/issues/1).
+[coverage](#coverage), the
+[parity audit](docs/parity-audit-2.4.6.md) and the
+[100% Rust tracking issue](https://github.com/alexis900/fdroidserver-rs/issues/1).
 
 ## Crates
 
@@ -160,8 +162,11 @@ only the source tree and build directory writable. Toolchains and the Android
 SDK are mounted read-only. `git clone` and `rsync` stay in the supervisor, as
 those tools are explicitly out of scope for the Rust runtime.
 
-The sandbox is enabled by default when `bwrap` is available. Disable it only on
-hosts without user namespaces:
+The sandbox is required by default and fails closed: if `bwrap` is not found,
+the build aborts before running any recipe step instead of silently building
+unsandboxed (issue
+[#10](https://github.com/alexis900/fdroidserver-rs/issues/10)). Disable it only
+on hosts without user namespaces:
 
 ```sh
 FDROIDSERVER_BUILD_SANDBOX=off fdroidserver build io.example.app --source src

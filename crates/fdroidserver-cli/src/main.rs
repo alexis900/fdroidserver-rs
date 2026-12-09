@@ -2513,6 +2513,9 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
     sandbox.allow_rw(&source);
     sandbox.allow_rw(&args.build_dir);
     sandbox.allow_ro(&sdk);
+    sandbox
+        .ensure_available()
+        .context("the build sandbox is required but unavailable")?;
 
     let workdir = match &recipe.subdir {
         Some(subdir) => source.join(subdir),
