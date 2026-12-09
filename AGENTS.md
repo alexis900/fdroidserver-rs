@@ -9,7 +9,7 @@ Run everything from this repository root (`/home/amartinper/fdroidserver-rs`).
 - `crates/fdroidserver-apk`: native signature verification and build sandbox. It re-exports `aapt2-rs`; it does **not** own manifest/resources parsing anymore.
 - `crates/fdroidserver-build`: bubblewrap build boundary.
 - `crates/fdroidserver-adb`, `-mirror`, `-signer`, `-cli`, `purity-check`.
-- `crates/fdroidserver-cli/src/main.rs` holds the clap types, shared domain models and dispatch; command handlers live in `src/<command>.rs` (see `docs/architecture.md`). It still contains `update`, `build`, `publish`, `nightly`, `checkupdates`, `import` and `init`. Search by command name before creating new modules.
+- `crates/fdroidserver-cli/src/main.rs` holds only the clap types, shared domain models, signing identity helpers and dispatch; every command handler lives in `src/<command>.rs` (see `docs/architecture.md`). Add new logic to a module, not to `main.rs`.
 - `apksigner-rs` and `aapt2-rs` are **separate Git repos** under `~/apksigner-rs` and `~/aapt2-rs`. Do not add signing/crypto or AXML/`resources.arsc` parsing back into this workspace; fix them in their repos.
 - `NeoStore/backend` consumes `fdroidserver-*` by path. Re-run `cargo check --workspace` there after changing public APIs.
 

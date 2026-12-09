@@ -6,10 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use super::{
-    APK_SIGNING_BLOCK_IDS, SCAN_SIGNATURES, SCAN_TEXT_EXTENSIONS, ScannerArgs, is_prebuilt_binary,
-    signature_variants,
-};
+use super::ScannerArgs;
 
 pub(crate) fn scanner(args: ScannerArgs) -> Result<()> {
     if args.source.is_none() && args.apks.is_empty() {
@@ -329,4 +326,95 @@ fn scan_binary_signatures(path: &str, bytes: &[u8], findings: &mut Vec<ScanFindi
             }
         }
     }
+}
+
+const SCAN_SIGNATURES: &[(&str, &str)] = &[
+    ("com.google.android.gms.ads", "Ads"),
+    ("com.google.android.gms.analytics", "Tracking"),
+    ("com.google.android.gms.tagmanager", "Tracking"),
+    ("com.google.firebase", "Tracking"),
+    ("com.crashlytics", "Tracking"),
+    ("com.facebook.ads", "Ads"),
+    ("com.facebook.appevents", "Tracking"),
+    ("com.mopub", "Ads"),
+    ("com.unity3d.ads", "Ads"),
+    ("com.applovin", "Ads"),
+    ("com.chartboost", "Ads"),
+    ("com.ironsource", "Ads"),
+    ("com.vungle", "Ads"),
+    ("com.adcolony", "Ads"),
+    ("com.startapp", "Ads"),
+    ("com.amazon.device.ads", "Ads"),
+    ("com.smaato", "Ads"),
+    ("com.google.ads", "Ads"),
+    ("com.inmobi", "Ads"),
+    ("com.revmob", "Ads"),
+    ("com.tapjoy", "Ads"),
+    ("com.supersonicads", "Ads"),
+    ("com.yandex.mobile.ads", "Ads"),
+    ("com.burstly", "Ads"),
+    ("com.mixpanel.android", "Tracking"),
+    ("com.amplitude.api", "Tracking"),
+    ("com.segment.analytics", "Tracking"),
+    ("com.flurry.android", "Tracking"),
+    ("com.appsflyer", "Tracking"),
+    ("com.adjust.sdk", "Tracking"),
+    ("com.braze", "Tracking"),
+    ("io.sentry", "Tracking"),
+    ("com.bugsnag.android", "Tracking"),
+    ("com.newrelic.agent", "Tracking"),
+    ("com.google.android.gms.measurement", "Tracking"),
+    ("com.google.firebase.crashlytics", "Tracking"),
+    ("com.localytics", "Tracking"),
+    ("com.countly", "Tracking"),
+    ("com.uxcam", "Tracking"),
+    ("com.datadog.android", "Tracking"),
+    ("com.microsoft.appcenter", "Tracking"),
+    ("com.onesignal", "Tracking"),
+    ("com.clevertap", "Tracking"),
+    ("com.kumulos", "Tracking"),
+    ("com.amazon.device.iap", "NonFreeComp"),
+    ("com.unity3d.player", "NonFreeComp"),
+    ("com.google.android.vending.licensing", "NonFreeComp"),
+    ("com.helpshift", "NonFreeComp"),
+    ("com.urbanairship", "NonFreeComp"),
+    ("com.google.android.play", "NonFreeNet"),
+    ("com.google.android.gms.gcm", "NonFreeNet"),
+    ("com.amazonaws", "NonFreeNet"),
+];
+
+const SCAN_TEXT_EXTENSIONS: &[&str] = &[
+    "java",
+    "kt",
+    "kts",
+    "gradle",
+    "groovy",
+    "xml",
+    "properties",
+    "smali",
+    "json",
+    "toml",
+    "pro",
+    "txt",
+    "md",
+];
+
+const APK_SIGNING_BLOCK_IDS: &[(u32, &str)] = &[
+    (0x2146_444E, "Google Play Signature aka \"Frosting\""),
+    (0x7177_7777, "Meituan payload"),
+    (0x504B_4453, "Dependency metadata"),
+];
+
+fn signature_variants(pattern: &str) -> [String; 2] {
+    [pattern.to_owned(), pattern.replace('.', "/")]
+}
+
+fn is_prebuilt_binary(name: &str, extension: &str) -> bool {
+    if matches!(name, "gradle-wrapper.jar" | "gradlew" | "gradlew.bat") {
+        return false;
+    }
+    matches!(
+        extension,
+        "a" | "aar" | "class" | "dex" | "jar" | "so" | "wasm" | "zip"
+    ) || name.contains(".so.")
 }

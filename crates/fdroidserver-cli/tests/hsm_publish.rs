@@ -63,10 +63,15 @@ fn publish_signs_apk_with_rsa_soft_hsm() {
     std::fs::create_dir_all(&unsigned).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(&metadata).unwrap();
-    std::fs::copy(&apk, unsigned.join("io.alexis900.neolists_33.apk")).unwrap();
+    let info = fdroidserver_apk::manifest::parse_apk(Path::new(&apk)).unwrap();
+    let apk_name = format!("io.alexis900.neolists_{}.apk", info.version_code);
+    std::fs::copy(&apk, unsigned.join(&apk_name)).unwrap();
     std::fs::write(
         metadata.join("io.alexis900.neolists.yml"),
-        "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\nBuilds:\n  - versionName: \"0.13.0\"\n    versionCode: 33\n    build: echo noop\n",
+        format!(
+            "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\nCurrentVersionCode: {}\nBuilds:\n  - versionName: \"0.13.0\"\n    versionCode: {}\n    build: echo noop\n",
+            info.version_code, info.version_code
+        ),
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
@@ -91,8 +96,12 @@ fn publish_signs_apk_with_rsa_soft_hsm() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let published = repo.join("io.alexis900.neolists_33.apk");
-    assert!(published.is_file());
+    let published = repo.join(&apk_name);
+    assert!(
+        published.is_file(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     verify(&apksigner, &published, &cert_fingerprint(&cert));
 }
 

@@ -38,3 +38,16 @@ pub(crate) fn git_output_in(directory: &Path, git: &Path, args: &[&str]) -> Opti
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if value.is_empty() { None } else { Some(value) }
 }
+
+pub(crate) fn git_output(directory: &Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if value.is_empty() { None } else { Some(value) }
+}

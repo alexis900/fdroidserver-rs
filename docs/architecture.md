@@ -26,6 +26,14 @@ lives in its own module.
 | `readmeta.rs` | Metadata summary/validation | `readmeta` |
 | `rewritemeta.rs` | Canonical YAML rewriting | `rewritemeta` |
 | `search.rs` | `index-v2.json` queries | `search` |
+| `update.rs` | APK scan, index generation, diffs, icons | `update` |
+| `build.rs` | Local recipes and sandboxed steps | `build` |
+| `publish.rs` | APK signing and signer index | `publish` |
+| `nightly.rs` | Nightly publish, archive and deploy | `nightly` |
+| `checkupdates.rs` | HTTP, git tags and RepoManifest checks | `checkupdates` |
+| `import.rs` | Metadata extraction from source trees | `import_source` |
+| `init.rs` | Repository layout and signing key pair | `init` |
+| `metadata.rs` | Canonical field order and atomic YAML writes | `canonical_metadata` |
 
 ## Dependency rules
 
@@ -37,28 +45,19 @@ lives in its own module.
 4. `BuildSandbox`, `NativeJarSigner`, index types and the APK/signature crates
    remain the owners of isolation, signing, index and crypto logic.
 
-## Remaining monolith groups
+## `main.rs` responsibilities
 
-Still in `main.rs`, in the recommended extraction order:
+`main.rs` now holds only:
 
-1. `update` + diff helpers (`update`, `incremental_diffs`).
-2. `build` + recipe/toolchain helpers (`build`, `build_one`, `create_repo_key`).
-3. `publish` + signing identity helpers (`publish`, `publish_one`,
-   `write_signer_index`, `load_apk_identity`).
-4. `nightly` + `deploy_nightly`.
-5. `checkupdates` (`checkupdates`, `check_one`, `check_tags`,
-   `check_repomanifest`, `apply_auto_update`, `push_merge_request`).
-6. `import_source` + Gradle/JNI/template helpers.
-7. `init` + metadata skeleton helpers.
+- the clap model (`Cli`, `Command`, every `*Args` struct);
+- shared domain types (`Config`, `Metadata`, `BuildRecipe`, `ApkSigningIdentity`,
+  `IdentityOptions`);
+- the dispatch table and `main`;
+- signing identity loading and repository verification helpers used by more
+  than one command.
 
-Each extraction must keep the public behavior identical and pass:
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo run -q -p purity-check -- --root .
-cargo test --workspace
-```
+New command logic goes into a module, not into `main.rs`. The extraction is
+complete; `main.rs` is ~1.1k lines.
 
 ## Adding a command
 

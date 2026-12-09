@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
 
@@ -84,8 +85,13 @@ fn install_uses_native_adb_and_checks_version_code() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    std::fs::copy(&apk, repo.join("io.alexis900.neolists_33.apk")).unwrap();
-    let (port, log) = spawn_mock(33);
+    let info = fdroidserver_apk::manifest::parse_apk(Path::new(&apk)).unwrap();
+    std::fs::copy(
+        &apk,
+        repo.join(format!("io.alexis900.neolists_{}.apk", info.version_code)),
+    )
+    .unwrap();
+    let (port, log) = spawn_mock(info.version_code);
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
             "install",
@@ -103,8 +109,10 @@ fn install_uses_native_adb_and_checks_version_code() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout)
-            .contains("installed io.alexis900.neolists 0.13.0 (33)"),
+        String::from_utf8_lossy(&output.stdout).contains(&format!(
+            "installed io.alexis900.neolists {} ({})",
+            info.version_name, info.version_code
+        )),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
