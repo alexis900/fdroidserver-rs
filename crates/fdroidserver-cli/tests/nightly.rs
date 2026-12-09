@@ -199,3 +199,71 @@ fn nightly_ci_derives_source_and_issue_links() {
             .contains("https://github.com/alexis900/example")
     );
 }
+
+#[test]
+fn nightly_archives_old_apks_and_honours_no_deploy() {
+    let (Some(apk), Some(keystore), Some(storepass), Some(alias)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+    ) else {
+        eprintln!("skipping: APK or keystore env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let destination = dir.path().join("deployed");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&destination).unwrap();
+    for code in 1..=3 {
+        std::fs::copy(&apk, repo.join(format!("io.alexis900.neolists_{code}.apk"))).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("config.yml"),
+        format!("deploy_destinations:\n  - {}\n", destination.display()),
+    )
+    .unwrap();
+
+    let run = |version: i64, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+            .arg("nightly")
+            .args(["--apk", &apk])
+            .args(["--metadata", dir.path().join("metadata").to_str().unwrap()])
+            .args(["--repo", repo.to_str().unwrap()])
+            .args(["--version-code", &version.to_string()])
+            .args(["--keystore", &keystore, "--storepass", &storepass])
+            .args(["--key-alias", &alias])
+            .args(extra)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+
+    let output = run(4, &["--archive-older", "2", "--no-deploy"]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(repo.join("io.alexis900.neolists_3.apk").is_file());
+    assert!(repo.join("io.alexis900.neolists_4.apk").is_file());
+    assert!(!repo.join("io.alexis900.neolists_1.apk").exists());
+    assert!(!repo.join("io.alexis900.neolists_2.apk").exists());
+    assert!(
+        dir.path()
+            .join("archive/io.alexis900.neolists_1.apk")
+            .is_file()
+    );
+    assert!(!destination.join("io.alexis900.neolists_4.apk").exists());
+
+    let output = run(5, &[]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(destination.join("io.alexis900.neolists_5.apk").is_file());
+}

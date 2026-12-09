@@ -436,3 +436,87 @@ fn checkupdates_merge_request_requires_one_appid() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn checkupdates_merge_request_pushes_appid_branch() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+    {
+        eprintln!("skipping: git is not installed");
+        return;
+    }
+    let port = text_server("versionCode=34\nversionName=0.14.0\n".to_owned());
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let metadata_dir = work.join("metadata");
+    let remote = dir.path().join("remote.git");
+    std::fs::create_dir_all(&metadata_dir).unwrap();
+    metadata(
+        &metadata_dir,
+        "io.example.mr",
+        &format!(
+            "Name: MR\nSummary: MR\nDescription: MR app\nLicense: MIT\nCategories:\n  - Development\nUpdateCheckMode: HTTP\nUpdateCheckData: 'http://127.0.0.1:{port}/version|versionCode=([0-9]+)|.|versionName=([0-9.]+)'\nCurrentVersion: 0.13.0\nCurrentVersionCode: 33\n"
+        ),
+    );
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&work)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.org")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.org")
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run(&["init", "-q"]);
+    run(&["add", "."]);
+    run(&["commit", "-qm", "initial"]);
+    assert!(
+        Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&remote)
+            .status()
+            .unwrap()
+            .success()
+    );
+    run(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    run(&["push", "-q", "-u", "origin", "HEAD:main"]);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "checkupdates",
+            "io.example.mr",
+            "--metadata",
+            metadata_dir.to_str().unwrap(),
+            "--merge-request",
+        ])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let show = Command::new("git")
+        .args([
+            "--git-dir",
+            remote.to_str().unwrap(),
+            "show",
+            "io.example.mr:metadata/io.example.mr.yml",
+        ])
+        .output()
+        .unwrap();
+    assert!(show.status.success());
+    let file = String::from_utf8_lossy(&show.stdout);
+    assert!(file.contains("CurrentVersionCode: 34"), "{file}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("pushed merge-request branch"));
+}

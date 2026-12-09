@@ -3573,6 +3573,9 @@ async fn checkupdates(args: CheckupdatesArgs) -> Result<()> {
     if commit && !args.allow_dirty {
         ensure_clean_worktree(&args.git)?;
     }
+    if args.merge_request {
+        prepare_merge_branch(&args.git, &args.appids[0])?;
+    }
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&args.metadata)? {
         let path = entry?.path();
@@ -3628,6 +3631,9 @@ async fn checkupdates(args: CheckupdatesArgs) -> Result<()> {
     }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&results)?);
+    }
+    if args.merge_request {
+        push_merge_request(&args.git, &args.appids[0])?;
     }
     if errors > 0 {
         bail!("checkupdates failed for {errors} app(s)");
@@ -3962,6 +3968,71 @@ fn apply_auto_update(
     }
     builds.push(serde_yaml::Value::Mapping(build));
     Ok(true)
+}
+
+fn prepare_merge_branch(git: &Path, appid: &str) -> Result<()> {
+    let status = std::process::Command::new(git)
+        .args(["checkout", "-q", "-B", appid])
+        .status()
+        .context("creating merge-request branch")?;
+    if !status.success() {
+        bail!("could not create branch {appid}");
+    }
+    Ok(())
+}
+
+fn push_merge_request(git: &Path, appid: &str) -> Result<()> {
+    let has_origin = std::process::Command::new(git)
+        .args(["remote", "get-url", "origin"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !has_origin {
+        bail!("--merge-request requires a git origin remote");
+    }
+    let base = ["origin/main", "origin/master", "main", "master"]
+        .into_iter()
+        .find(|reference| {
+            std::process::Command::new(git)
+                .args(["rev-parse", "--verify", reference])
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        });
+    if let Some(base) = base {
+        let output = std::process::Command::new(git)
+            .args(["rev-list", "--count", &format!("{base}..HEAD")])
+            .output()
+            .context("counting merge-request commits")?;
+        if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "0" {
+            println!("checkupdates: no changes to push for {appid}");
+            return Ok(());
+        }
+    }
+    let mut command = std::process::Command::new(git);
+    command.args([
+        "push",
+        "--force",
+        "--set-upstream",
+        "origin",
+        &format!("HEAD:refs/heads/{appid}"),
+    ]);
+    if std::env::var_os("GITLAB_CI").is_some() || std::env::var_os("CI_PROJECT_URL").is_some() {
+        command.args([
+            "--push-option=merge_request.create",
+            "--push-option=merge_request.remove_source_branch",
+            "--push-option=merge_request.squash",
+        ]);
+    }
+    let output = command.output().context("pushing merge-request branch")?;
+    if !output.status.success() {
+        bail!(
+            "git push failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    println!("checkupdates: pushed merge-request branch {appid}");
+    Ok(())
 }
 
 fn ensure_clean_worktree(git: &Path) -> Result<()> {
@@ -5775,6 +5846,12 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         }
     };
     write_metadata_atomically(&metadata_path, &canonical)?;
+    if let Some(keep) = args.archive_older {
+        archive_old_apks(&args.repo, &info.package_name, keep)?;
+    }
+    if !args.no_deploy {
+        deploy_nightly(&args.repo)?;
+    }
     println!(
         "nightly {} {} ({}) -> {}",
         info.package_name,
@@ -5788,6 +5865,60 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         args.repo.display(),
         args.metadata.display()
     );
+    Ok(())
+}
+
+fn archive_old_apks(repo: &Path, package: &str, keep: u32) -> Result<()> {
+    let archive = repo.parent().unwrap_or(repo).join("archive");
+    let mut versions = Vec::new();
+    for entry in std::fs::read_dir(repo)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(&format!("{package}_")) || !name.ends_with(".apk") {
+            continue;
+        }
+        let code = name
+            .trim_end_matches(".apk")
+            .rsplit_once('_')
+            .and_then(|(_, code)| code.parse::<i64>().ok());
+        if let Some(code) = code {
+            versions.push((code, path));
+        }
+    }
+    versions.sort_by_key(|(code, _)| *code);
+    let remove = versions.len().saturating_sub(keep as usize);
+    if remove == 0 {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&archive)?;
+    for (_, path) in versions.into_iter().take(remove) {
+        let destination = archive.join(path.file_name().unwrap_or_default());
+        std::fs::rename(&path, &destination)
+            .with_context(|| format!("archiving {}", path.display()))?;
+        println!("archived {}", destination.display());
+    }
+    Ok(())
+}
+
+fn deploy_nightly(repo: &Path) -> Result<()> {
+    let config = read_config();
+    if config.deploy_destinations.is_empty() {
+        return Ok(());
+    }
+    for destination in config.deploy_destinations {
+        let status = std::process::Command::new("rsync")
+            .args(["-a", "--checksum", "--delete"])
+            .arg(format!("{}/", repo.display()))
+            .arg(&destination)
+            .status()
+            .with_context(|| format!("running rsync to {destination}"))?;
+        if !status.success() {
+            bail!("nightly deploy to {destination} failed");
+        }
+        println!("deployed nightly repo -> {destination}");
+    }
     Ok(())
 }
 

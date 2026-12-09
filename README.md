@@ -301,8 +301,11 @@ Publishes a signed APK as a nightly build:
   source-code/issue-tracker fields.
 
 Existing fields and previous nightly APKs are preserved. `--dry-run` prints the
-metadata and target path without writing or signing. `--ci` derives
-`SourceCode`, `IssueTracker` and the default summary from
+metadata and target path without writing or signing. `--archive-older N` moves
+the oldest APKs of that package to the sibling `archive/` directory, keeping the
+newest N. After publishing, `nightly` rsyncs `repo/` to every
+`deploy_destinations` entry from `config.yml` unless `--no-deploy` is passed.
+`--ci` derives `SourceCode`, `IssueTracker` and the default summary from
 `GITHUB_REPOSITORY`/`GITHUB_SERVER_URL` or `CI_PROJECT_URL`.
 
 Forge publication:
@@ -459,6 +462,12 @@ non-zero.
 rewritten metadata to the surrounding git repository unless the worktree is
 dirty (`--allow-dirty` overrides that check).
 
+`--merge-request` requires exactly one APPID: it creates/checks out a branch
+named after the app, commits the metadata change, pushes
+`HEAD:refs/heads/<appid>` with `--force --set-upstream`, and adds GitLab
+`merge_request.*` push options when running under GitLab CI. It fails when the
+repository has no `origin`.
+
 ### `fdroidserver gpgsign`
 
 ```sh
@@ -614,7 +623,15 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
-The Rust-purity boundary runs in CI and can be executed locally:
+Upstream comparison harness: when a real `fdroid` binary is available, the
+option surface can be diffed against it:
+
+```sh
+FDROID=/path/to/fdroid cargo test -p fdroidserver-cli --test upstream_parity
+```
+
+It skips without `FDROID`. The Rust-purity boundary runs in CI and can be
+executed locally:
 
 ```sh
 cargo run -p purity-check -- --root .
@@ -665,7 +682,7 @@ cargo test --workspace
 | `import` (local/URL/templates, gradle/jni/submodules, `.fdroid.yml`) | Implemented |
 | `scanner` (broader signatures, APK/DEX/SO and binaries) | Implemented |
 | `btlog` (git-backed, HTTP/ETag, archive, index.xml, git remote) | Implemented |
-| `nightly` (signed APK + metadata, GitHub/GitLab publication templates) | Implemented |
+| `nightly` (signed APK + metadata, archive-older, deploy, CI templates) | Implemented |
 | Native JAR signing in NeoStore (`NativeJarSigner`) | Implemented |
 | `signatures` (signer SHA-256, schemes and DER export) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
@@ -684,7 +701,7 @@ cargo test --workspace
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
 | Rust-purity CI boundary (`purity-check`) | Implemented |
-| Upstream CLI option surface (global flags, short options, parity test) | Implemented |
+| Upstream CLI option surface (global flags, short options, upstream harness) | Implemented |
 
 | External tools (`git`, `rsync`, `gpg`, Android SDK) | Explicitly out of scope for the Rust runtime |
 
