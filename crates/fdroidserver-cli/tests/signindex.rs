@@ -8,25 +8,13 @@ fn env(key: &str) -> Option<String> {
 
 #[test]
 fn signindex_signs_entry_jar_and_writes_fingerprint() {
-    let (
-        Some(apk),
-        Some(aapt2),
-        Some(apksigner),
-        Some(keystore),
-        Some(storepass),
-        Some(alias),
-        Some(_keytool),
-    ) = (
+    let (Some(apk), Some(keystore), Some(storepass), Some(alias)) = (
         env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
         env("FDROIDSERVER_TEST_KEYSTORE"),
         env("FDROIDSERVER_TEST_STOREPASS"),
         env("FDROIDSERVER_TEST_KEY_ALIAS"),
-        env("FDROIDSERVER_KEYTOOL"),
-    )
-    else {
-        eprintln!("skipping: APK, keystore or Android tool env is not set");
+    ) else {
+        eprintln!("skipping: APK or keystore env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -49,10 +37,6 @@ fn signindex_signs_entry_jar_and_writes_fingerprint() {
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();

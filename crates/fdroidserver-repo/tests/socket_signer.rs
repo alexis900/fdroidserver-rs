@@ -5,7 +5,7 @@ use std::sync::Arc;
 use fdroidserver_repo::signer::{SocketJarSigner, serve_signer};
 use fdroidserver_repo::{
     NativeJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
-    SourceRelease, SourceRepository, build_repository_spec, keytool_fingerprint, materialize,
+    SourceRelease, SourceRepository, build_repository_spec, jar_fingerprint, materialize,
     verify_snapshot,
 };
 
@@ -24,13 +24,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[test]
 fn publication_signs_through_the_unix_socket() {
-    let (Some(keystore), Some(storepass), Some(alias), Some(keytool)) = (
+    let (Some(keystore), Some(storepass), Some(alias)) = (
         env("FDROIDSERVER_TEST_KEYSTORE"),
         env("FDROIDSERVER_TEST_STOREPASS"),
         env("FDROIDSERVER_TEST_KEY_ALIAS"),
-        env("FDROIDSERVER_KEYTOOL"),
     ) else {
-        eprintln!("skipping: keystore or keytool env is not set");
+        eprintln!("skipping: keystore env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -95,6 +94,7 @@ fn publication_signs_through_the_unix_socket() {
                 permissions_sdk_23: vec![],
                 features: vec![],
                 native_code: vec![],
+                legacy_sig: None,
             }],
         }],
     })
@@ -104,8 +104,7 @@ fn publication_signs_through_the_unix_socket() {
     let destination = dir.path().join("repo");
     let output = materialize(spec, &blobs, &destination, &SocketJarSigner::new(&socket)).unwrap();
     verify_snapshot(&destination, &output).unwrap();
-    let fingerprint =
-        keytool_fingerprint(&PathBuf::from(keytool), &destination.join("entry.jar")).unwrap();
+    let fingerprint = jar_fingerprint(&destination.join("entry.jar")).unwrap();
     assert_eq!(fingerprint.len(), 64);
     std::fs::remove_file(&socket).ok();
     let _ = handle;

@@ -121,6 +121,7 @@ fn index_v1_matches_fdroidserver() {
                 permissions_sdk_23: vec![],
                 features: vec![],
                 native_code: native_code.clone(),
+                legacy_sig: None,
             }],
         }],
     })

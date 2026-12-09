@@ -33,7 +33,8 @@ The purity check must stay green with an **empty** `purity-allowlist.txt`. It al
 
 ## Tests need real fixtures
 
-Most integration tests silently skip unless these are set:
+Most integration tests silently skip unless these are set (`AAPT2`/`APKSIGNER`
+are oracle paths read by tests only; the binary signs and verifies natively):
 
 ```sh
 FDROIDSERVER_TEST_APK=/home/amartinper/Proyectos/NeoLists/android/app/build/outputs/apk/release/app-release.apk
@@ -66,14 +67,16 @@ Do the same for `aapt2-rs`. Never run a blanket `cargo update`.
 
 ## Command behavior worth knowing
 
-- `update`: requires `--address` unless `--icons` (resize `icons*` and exit) or `--create-key` (writes native `keystore.pem` + `keystore.cert.pem`) returns early. `--create-metadata`, `--delete-unknown`, `--rename-apks` are functional.
-- `build`: runs the source scanner before recipe steps; use `--skip-scan` for fixtures containing prebuilt libraries. `--scan-binary` scans the built APK. The sandbox is on by default; disable with `--no-sandbox` or `FDROIDSERVER_BUILD_SANDBOX=off`.
-- `deploy`: uses `rsync --checksum` by default (`--no-checksum` opts out); supports `servergitmirrors` / `--git-mirror` and force-pushes `master` or `index_only`.
+- `update`: requires `--address` unless `--icons` (resize `icons*` and exit) or `--create-key` (writes native `keystore.pem` + `keystore.cert.pem`) returns early. `--create-metadata` reproduces the upstream skeleton (`template.yml` supported), `--delete-unknown` may leave an empty repo, `--rename-apks` is functional, and `--use-date-from-apk` switches `added` from run time to APK mtime. `CurrentVersionCode` drives v1 `suggestedVersionCode` and the `Beta` channel. `tests/upstream_fixture.rs` asserts byte-identical `index-v2`/`index-v1`/`entry.json` (and diff files) for single/multi-version, create-metadata, delete-unknown and second-run fixtures, plus the same `.asc` file set as upstream `gpgsign`. `update` preserves `added` from APK hashes in the previous index and keeps up to ten `tmp/<repo>_<timestamp>.json` snapshots for incremental diffs.
+- `build`: runs the source scanner before recipe steps; use `--skip-scan` for fixtures containing prebuilt libraries. `--scan-binary` scans the built APK. Recipes receive the upstream substitutions `$$SDK$$`, `$$NDK$$`, `$$COMMIT$$`, `$$VERSION$$`, `$$VERCODE$$`; there are no `--aapt2`/`--apksigner` CLI flags and no `$AAPT2`/`$APKSIGNER` env vars (signing and verification are native). The sandbox is on by default; disable with `--no-sandbox` or `FDROIDSERVER_BUILD_SANDBOX=off`.
+- `publish`: resolves the per-app alias from `keyaliases` or `md5(appid)[:8]`, signs from `unsigned/<package>_<vercode>.apk` (no `Builds` required), and writes `signer-index.json` + signed `signer-index.jar`. Missing aliases are generated natively (RSA 2048 + self-signed cert, `localKeyId`, MAC-protected PKCS#12); PEM/PKCS#12 publishes also write the v4 `.idsig` sidecar. `NativeJarSigner::from_pkcs12` selects the key/cert pair by `friendlyName`; keep the `apksigner-rs` git pin current.
+- `lint`: license tags and `config/categories.yml` categories are validated; any warning exits non-zero, matching upstream.
+- `deploy`: uses `rsync --checksum` by default (`--no-checksum` opts out); supports `servergitmirrors` / `--git-mirror`, `--local-copy-dir` (upstream offline rsync into `<dir>/repo`) and force-pushes `master` or `index_only`. Status files under `repo/status` are upstream-only and excluded from artifact comparisons.
 - `mirror`: the URL is the F-Droid host root, not the repo itself. It fetches `{url}/repo/...`; `--archive` adds `{url}/archive/...`. Optional content is opt-in (`--src-tarballs`, `--build-logs`, `--pgp-signatures`, `--all`).
 - `btlog`: `--url` performs `HEAD`/`ETag` polling and caches raw files outside the log; `--archive`, `index.xml` and `--git-remote` are supported.
 - `checkupdates`: HTTP, git `Tags`, `RepoManifest`, `--auto`/`--autoonly`, `--commit`/`--merge-request`.
-- `import`: local tree, `--url`/`--rev`, Flutter and React Native templates, Gradle/JNI/submodules flags, and `.fdroid.yml` when run inside a git worktree without arguments.
-- `nightly`: `--ci` derives links from `GITHUB_REPOSITORY`/`GITHUB_SERVER_URL` or `CI_PROJECT_URL`; publication templates live in `.github/workflows/nightly-publish.yml` and `ci/gitlab-nightly.yml`.
+- `import`: local tree, `--url`/`--rev`, Flutter and React Native templates, Gradle/JNI/submodules flags, and `.fdroid.yml` when run inside a git worktree without arguments. The generic git/`--url` path matches upstream: Gradle `versionCode`/`versionName`, minimal fields, no auto `subdir`/`build`/`output`, and no `disable` in the worktree case.
+- `nightly`: `--show-secret-var` works without `--apk` and matches upstream base64 output; the full upstream CI nightly pipeline is not implemented; `--ci` derives links from `GITHUB_REPOSITORY`/`GITHUB_SERVER_URL` or `CI_PROJECT_URL`; publication templates live in `.github/workflows/nightly-publish.yml` and `ci/gitlab-nightly.yml`.
 
 ## Constraints
 

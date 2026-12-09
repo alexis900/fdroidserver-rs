@@ -4,7 +4,7 @@
 //! verified natively through `apksigner-rs`. No external process, database or
 //! network access is used.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use apksigner_rs::{SignatureError, verify_apk_signature_bytes};
@@ -33,6 +33,11 @@ pub struct ApkReport {
     pub signature_schemes: Vec<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub verified_at: OffsetDateTime,
+    #[serde(skip)]
+    pub signer_certificate: Vec<u8>,
+    /// Human-readable application label from the manifest.
+    #[serde(skip)]
+    pub app_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,10 +48,6 @@ pub struct Permission {
 
 #[derive(Debug, Error)]
 pub enum ApkError {
-    #[error("APK tool failed: {0}")]
-    Tool(String),
-    #[error("APK verification timed out")]
-    Timeout,
     #[error("invalid APK metadata: {0}")]
     Invalid(String),
     #[error("I/O error: {0}")]
@@ -59,20 +60,14 @@ pub trait ApkVerifier: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
-pub struct CommandApkVerifier {
+pub struct NativeApkVerifier {
     _timeout: Duration,
 }
 
-impl CommandApkVerifier {
-    /// The tool arguments are kept for API compatibility; manifests and
-    /// signatures are parsed natively and no external tool is executed.
-    pub fn new(_aapt2: PathBuf, _apksigner: PathBuf, timeout: Duration) -> Self {
+impl NativeApkVerifier {
+    /// Verifies manifests and signatures natively; no Android SDK tool runs.
+    pub fn new(timeout: Duration) -> Self {
         Self { _timeout: timeout }
-    }
-
-    /// Kept for API compatibility; verification is always native.
-    pub fn with_sandbox(self, _bwrap: Option<PathBuf>) -> Self {
-        self
     }
 
     pub async fn verify_path(&self, path: &Path) -> Result<ApkReport, ApkError> {
@@ -85,6 +80,7 @@ impl CommandApkVerifier {
                 native.signer_sha256,
                 native.schemes,
                 native.has_multiple_signers,
+                native.signer_certificate,
             )),
             Err(SignatureError::Unsupported(algorithm)) => Err(ApkError::Invalid(format!(
                 "unsupported APK signature algorithm {algorithm:#x}"
@@ -95,7 +91,7 @@ impl CommandApkVerifier {
 }
 
 #[async_trait]
-impl ApkVerifier for CommandApkVerifier {
+impl ApkVerifier for NativeApkVerifier {
     async fn verify(&self, path: &Path) -> Result<ApkReport, ApkError> {
         self.verify_path(path).await
     }
@@ -106,6 +102,7 @@ fn report_from_manifest(
     signer_sha256: String,
     signature_schemes: Vec<String>,
     has_multiple_signers: bool,
+    signer_certificate: Vec<u8>,
 ) -> ApkReport {
     ApkReport {
         package_name: info.package_name,
@@ -116,6 +113,8 @@ fn report_from_manifest(
         max_sdk: info.max_sdk,
         signer_sha256,
         has_multiple_signers,
+        signer_certificate,
+        app_name: info.label,
         permissions: info
             .permissions
             .into_iter()

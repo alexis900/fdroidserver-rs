@@ -5,7 +5,7 @@ fn write_metadata(dir: &std::path::Path, name: &str, body: &str) {
 }
 
 #[test]
-fn readmeta_prints_metadata_summaries() {
+fn readmeta_is_silent_and_supports_json() {
     let dir = tempfile::tempdir().unwrap();
     let metadata = dir.path().join("metadata");
     std::fs::create_dir_all(&metadata).unwrap();
@@ -29,16 +29,8 @@ fn readmeta_prints_metadata_summaries() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("io.example.alpha: Alpha (MIT) builds=10"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("io.example.beta: Beta (GPL-3.0-or-later) builds=20,21"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("read 2 metadata file(s)"), "{stdout}");
+    // fdroidserver's readmeta is silent when metadata is valid.
+    assert!(output.stdout.is_empty());
 
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
@@ -60,7 +52,7 @@ fn readmeta_prints_metadata_summaries() {
         "https://example.org/beta.git"
     );
 
-    // APPID filter.
+    // Upstream readmeta takes no APPID positional argument.
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
             "readmeta",
@@ -70,27 +62,7 @@ fn readmeta_prints_metadata_summaries() {
         ])
         .output()
         .unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("io.example.beta"), "{stdout}");
-    assert!(!stdout.contains("io.example.alpha"), "{stdout}");
-
-    // Unknown APPID fails.
-    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
-        .args([
-            "readmeta",
-            "io.example.missing",
-            "--metadata",
-            metadata.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
     assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("metadata file not found"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 }
 
 #[test]

@@ -92,14 +92,7 @@ fn sign_entry(repo: &std::path::Path) {
     );
 }
 
-fn update(
-    repo: &std::path::Path,
-    metadata: &std::path::Path,
-    address: &str,
-    mirrors: &[u16],
-    aapt2: &str,
-    apksigner: &str,
-) {
+fn update(repo: &std::path::Path, metadata: &std::path::Path, address: &str, mirrors: &[u16]) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
     command.args([
         "update",
@@ -109,10 +102,6 @@ fn update(
         metadata.to_str().unwrap(),
         "--address",
         address,
-        "--aapt2",
-        aapt2,
-        "--apksigner",
-        apksigner,
     ]);
     for port in mirrors {
         command.args(["--mirror", &format!("http://127.0.0.1:{port}")]);
@@ -127,11 +116,7 @@ fn update(
 
 #[test]
 fn deploy_copies_repository_and_requires_a_valid_snapshot() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -146,14 +131,7 @@ fn deploy_copies_repository_and_requires_a_valid_snapshot() {
         "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
     )
     .unwrap();
-    update(
-        &repo,
-        &metadata,
-        "https://example.org/fdroid/repo",
-        &[],
-        &aapt2,
-        &apksigner,
-    );
+    update(&repo, &metadata, "https://example.org/fdroid/repo", &[]);
     sign_entry(&repo);
 
     let destination = dir.path().join("www");
@@ -213,11 +191,7 @@ fn deploy_copies_repository_and_requires_a_valid_snapshot() {
 
 #[test]
 fn deploy_pushes_to_multiple_destinations_and_checks_mirrors() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -237,7 +211,7 @@ fn deploy_pushes_to_multiple_destinations_and_checks_mirrors() {
     let good = spawn_file_server(repo.join("index-v2.json"));
     let good_address = format!("http://127.0.0.1:{good}");
     let bad = spawn_server(None);
-    update(&repo, &metadata, &good_address, &[bad], &aapt2, &apksigner);
+    update(&repo, &metadata, &good_address, &[bad]);
     sign_entry(&repo);
 
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
@@ -267,7 +241,7 @@ fn deploy_pushes_to_multiple_destinations_and_checks_mirrors() {
     assert!(second.join("entry.jar").is_file());
 
     // Second pass: only the healthy primary address.
-    update(&repo, &metadata, &good_address, &[], &aapt2, &apksigner);
+    update(&repo, &metadata, &good_address, &[]);
     sign_entry(&repo);
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args([
@@ -295,11 +269,7 @@ fn deploy_pushes_to_multiple_destinations_and_checks_mirrors() {
 
 #[test]
 fn deploy_pushes_servergitmirrors_and_index_only() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -315,14 +285,7 @@ fn deploy_pushes_servergitmirrors_and_index_only() {
         "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
     )
     .unwrap();
-    update(
-        &repo,
-        &metadata,
-        "https://example.org/fdroid/repo",
-        &[],
-        &aapt2,
-        &apksigner,
-    );
+    update(&repo, &metadata, "https://example.org/fdroid/repo", &[]);
     sign_entry(&repo);
 
     let full = dir.path().join("full.git");

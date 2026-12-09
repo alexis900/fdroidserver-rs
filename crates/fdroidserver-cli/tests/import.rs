@@ -252,7 +252,7 @@ fn import_clones_a_git_url() {
     assert!(build.join("io.example.fixture").is_dir());
     let value = metadata_value(&metadata, "io.example.fixture");
     assert_eq!(value["Repo"], source.to_str().unwrap());
-    assert_eq!(value["Name"], "Fixture App");
+    assert!(value.get("Name").is_none());
 }
 
 #[test]

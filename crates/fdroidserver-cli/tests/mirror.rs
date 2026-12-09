@@ -52,7 +52,7 @@ fn file_server(root: PathBuf) -> u16 {
     port
 }
 
-fn build_repo(dir: &Path, apk: &str, aapt2: &str, apksigner: &str) -> PathBuf {
+fn build_repo(dir: &Path, apk: &str) -> PathBuf {
     let repo = dir.join("www").join("repo");
     let metadata = dir.join("metadata");
     std::fs::create_dir_all(&repo).unwrap();
@@ -72,10 +72,6 @@ fn build_repo(dir: &Path, apk: &str, aapt2: &str, apksigner: &str) -> PathBuf {
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
-            "--aapt2",
-            aapt2,
-            "--apksigner",
-            apksigner,
         ])
         .output()
         .unwrap();
@@ -110,16 +106,12 @@ fn mirror(url: &str, output: &Path, extra: &[&str]) -> std::process::Output {
 
 #[test]
 fn mirror_downloads_indexes_apks_and_verifies_hashes() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let source = build_repo(dir.path(), &apk, &aapt2, &apksigner);
+    let source = build_repo(dir.path(), &apk);
     let port = file_server(source.parent().unwrap().to_path_buf());
     let base = format!("http://127.0.0.1:{port}");
     let output = dir.path().join("mirror");
@@ -164,21 +156,20 @@ fn mirror_downloads_indexes_apks_and_verifies_hashes() {
 
 #[test]
 fn mirror_rejects_corrupted_apks_and_missing_indexes() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let source = build_repo(dir.path(), &apk, &aapt2, &apksigner);
+    let source = build_repo(dir.path(), &apk);
     let corrupted = dir.path().join("corrupted");
     let corrupted_repo = corrupted.join("repo");
     std::fs::create_dir_all(&corrupted_repo).unwrap();
     for entry in std::fs::read_dir(&source).unwrap() {
         let path = entry.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
         std::fs::copy(&path, corrupted_repo.join(path.file_name().unwrap())).unwrap();
     }
     let apk_path = corrupted_repo.join("io.alexis900.neolists_33.apk");
@@ -224,16 +215,12 @@ fn sha256_file(path: &Path) -> String {
 
 #[test]
 fn mirror_advanced_flags_download_archive_logs_signatures_and_sources() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let repo = build_repo(dir.path(), &apk, &aapt2, &apksigner);
+    let repo = build_repo(dir.path(), &apk);
     let source_name = "io.alexis900.neolists_33_src.tar.gz";
     std::fs::write(repo.join(source_name), b"source tarball").unwrap();
     std::fs::write(repo.join("io.alexis900.neolists_33.log.gz"), b"log").unwrap();

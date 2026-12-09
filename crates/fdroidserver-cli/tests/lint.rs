@@ -12,7 +12,10 @@ fn run(metadata: &std::path::Path, repo: &std::path::Path, strict: bool) -> std:
     if strict {
         command.arg("--strict");
     }
-    command.output().unwrap()
+    command
+        .current_dir(metadata.parent().unwrap())
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -22,6 +25,12 @@ fn lint_accepts_valid_metadata_and_rejects_missing_fields() {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&metadata).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(dir.path().join("config")).unwrap();
+    std::fs::write(
+        dir.path().join("config/categories.yml"),
+        "Productivity:\n  name: Productivity\n",
+    )
+    .unwrap();
     std::fs::write(
         metadata.join("io.example.good.yml"),
         "Name: Good\nSummary: Good app\nDescription: Good description\nLicense: MIT\nSourceCode: https://example.org\nCategories:\n  - Productivity\n",
@@ -33,7 +42,7 @@ fn lint_accepts_valid_metadata_and_rejects_missing_fields() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("lint OK: 1 metadata files"));
+    assert!(output.stdout.is_empty());
 
     std::fs::write(
         metadata.join("io.example.bad.yml"),
@@ -43,7 +52,10 @@ fn lint_accepts_valid_metadata_and_rejects_missing_fields() {
     let output = run(&metadata, &repo, false);
     assert!(!output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("missing License"), "{stdout}");
+    assert!(
+        stdout.contains("Unexpected license tag \"Unknown\"!"),
+        "{stdout}"
+    );
 
     std::fs::remove_file(metadata.join("io.example.bad.yml")).unwrap();
     std::fs::write(
@@ -53,9 +65,9 @@ fn lint_accepts_valid_metadata_and_rejects_missing_fields() {
     .unwrap();
     let output = run(&metadata, &repo, false);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("no SourceCode or Repo"));
+    assert!(output.stdout.is_empty());
     let output = run(&metadata, &repo, true);
-    assert!(!output.status.success());
+    assert!(output.status.success());
 }
 
 #[test]
@@ -65,6 +77,12 @@ fn lint_reports_formatting_and_filters_appids() {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&metadata).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(dir.path().join("config")).unwrap();
+    std::fs::write(
+        dir.path().join("config/categories.yml"),
+        "Productivity:\n  name: Productivity\n",
+    )
+    .unwrap();
     std::fs::write(
         metadata.join("io.example.format.yml"),
         "Summary: Format app\nName: Format\nDescription: Format description\nLicense: MIT\nCategories:\n  - Productivity\nSourceCode: https://example.org\n",
@@ -80,9 +98,10 @@ fn lint_reports_formatting_and_filters_appids() {
             "--format",
             "io.example.format",
         ])
+        .current_dir(dir.path())
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stdout).contains("formatting differs from rewritemeta"),
         "{}",
@@ -97,6 +116,7 @@ fn lint_reports_formatting_and_filters_appids() {
             repo.to_str().unwrap(),
             "io.example.missing",
         ])
+        .current_dir(dir.path())
         .output()
         .unwrap();
     assert!(!output.status.success());

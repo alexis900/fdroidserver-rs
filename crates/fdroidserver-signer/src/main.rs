@@ -79,9 +79,12 @@ fn main() -> Result<()> {
                 )?;
                 let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
                     .context("FDROIDSERVER_REPO_STOREPASS is required")?;
-                let identity =
-                    apksigner_rs::pkcs12::load_pkcs12(&std::fs::read(keystore)?, &storepass)
-                        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                let identity = apksigner_rs::pkcs12::load_pkcs12_entry(
+                    &std::fs::read(keystore)?,
+                    &storepass,
+                    &key_alias,
+                )
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
                 Arc::new(PemJarSigner {
                     key: identity.key_pem(),
                     cert: identity.cert_pem(),

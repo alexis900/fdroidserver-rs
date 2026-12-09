@@ -13,11 +13,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[test]
 fn update_generates_indexes_from_apk_and_metadata() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -46,10 +42,6 @@ fn update_generates_indexes_from_apk_and_metadata() {
             "https://example.org/fdroid/repo",
             "--mirror",
             "https://mirror.example/fdroid/repo",
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();
@@ -106,11 +98,7 @@ fn update_generates_indexes_from_apk_and_metadata() {
 
 #[test]
 fn update_renames_apks_and_creates_missing_metadata() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -134,10 +122,6 @@ fn update_renames_apks_and_creates_missing_metadata() {
             "--pretty",
             "--clean",
             "--nosign",
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();
@@ -152,8 +136,8 @@ fn update_renames_apks_and_creates_missing_metadata() {
     assert!(created.is_file());
     let value: serde_yaml::Value =
         serde_yaml::from_str(&std::fs::read_to_string(created).unwrap()).unwrap();
-    assert_eq!(value["Name"], "io.alexis900.neolists");
-    assert_eq!(value["CurrentVersionCode"].as_i64(), Some(33));
+    assert_eq!(value["Name"], "NeoList");
+    assert_eq!(value["CurrentVersionCode"].as_i64(), Some(2_147_483_647));
     let index: serde_json::Value =
         serde_json::from_slice(&std::fs::read(repo.join("index-v2.json")).unwrap()).unwrap();
     assert!(index["packages"]["io.alexis900.neolists"].is_object());
@@ -161,11 +145,7 @@ fn update_renames_apks_and_creates_missing_metadata() {
 
 #[test]
 fn update_delete_unknown_removes_apks_without_metadata() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -186,16 +166,18 @@ fn update_delete_unknown_removes_apks_without_metadata() {
             "--address",
             "https://example.org/fdroid/repo",
             "--delete-unknown",
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();
-    // No packages remain, so index validation fails, but the unknown APK is gone.
-    assert!(!output.status.success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!path.exists());
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("index-v2.json")).unwrap()).unwrap();
+    assert_eq!(index["packages"].as_object().unwrap().len(), 0);
 }
 
 #[test]
@@ -243,11 +225,7 @@ fn update_create_key_writes_native_key_pair() {
 
 #[test]
 fn update_create_key_config_can_sign_index_natively() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -271,10 +249,6 @@ fn update_create_key_config_can_sign_index_natively() {
         "--address",
         "https://example.org/fdroid/repo",
         "--create-key",
-        "--aapt2",
-        &aapt2,
-        "--apksigner",
-        &apksigner,
     ];
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args(base)

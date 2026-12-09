@@ -18,6 +18,8 @@ Categories:
   - Development
 ZzzUnknown: keep-me
 SourceCode: https://example.org/src
+AutoUpdateMode: None
+UpdateCheckMode: None
 "#;
 
 fn rewrite(metadata: &Path, extra: &[&str]) -> Output {

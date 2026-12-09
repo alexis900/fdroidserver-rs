@@ -66,23 +66,41 @@ an existing `config.yml` or key pair unless `--force` is passed. `--repo-url`,
 ### `fdroidserver update`
 
 Reads APKs from `repo/` and metadata YAML from `metadata/`, then writes
-`index-v2.json`, `index-v1.json` and `entry.json`. It does not need PostgreSQL.
+`index-v2.json`, `index-v1.json` and `entry.json`. It does not need PostgreSQL. When the repo timestamp is fixed (`--timestamp`)
+and APK dates are pinned (`--use-date-from-apk`), `index-v2.json`,
+`index-v1.json` and `entry.json` are byte-for-byte identical to
+`fdroidserver 2.4.6` for single-version, multi-version,
+`--create-metadata`, `--delete-unknown` and repeated runs, including the legacy
+index-v1 `sig`, ordering, `suggestedVersionCode`, `repo.icon`, the
+`/icons/...` file entries, preserved `added` dates and incremental
+`diff/<timestamp>.json` files with their `entry.json` descriptors.
+
+Each run writes a snapshot to `tmp/<repo>_<timestamp>.json`; up to ten previous
+snapshots are diffed against the new index and exposed through `entry.diffs`.
+`added`/`lastUpdated` are reused from the previous `index-v2.json` by APK hash.
 
 ```sh
 fdroidserver update --repo repo --metadata metadata \
   --address https://store.example/fdroid/repo
 ```
 
-It also accepts `--name`, `--description`, `--timestamp`, `--mirror`,
-`--aapt2` and `--apksigner`. `config.yml` (`repo_url`, `repo_name`,
-`repo_description`, `mirrors`) is read when present.
+It also accepts `--name`, `--description`, `--timestamp` and `--mirror`.
+`config.yml` (`repo_url`, `repo_name`, `repo_description`, `mirrors`) is read
+when present.
 
 APK management flags:
 
 - `--rename-apks`: rename each APK to `<package>_<versionCode>.apk`;
-- `--create-metadata`: write skeleton `metadata/<package>.yml` for APKs that
-  have none, then index them;
-- `--delete-unknown`: delete APKs with no metadata;
+- `--create-metadata`: write the upstream skeleton `metadata/<package>.yml`
+  (or render `template.yml`) for APKs that have none, then index them. The
+  skeleton uses the APK label, `CurrentVersionCode: 2147483647` and the current
+  directory name as category, byte-identical to `fdroidserver 2.4.6`;
+- `--delete-unknown`: delete APKs with no metadata and publish an empty index
+  when nothing remains;
+- `--use-date-from-apk`: use each APK mtime (second resolution) for `added`
+  instead of the run time; otherwise every new APK gets the processing time;
+- `CurrentVersionCode` in metadata drives the legacy v1 `suggestedVersionCode`
+  and marks newer versions with the `Beta` release channel;
 - `--pretty`, `--clean`, `--nosign`, `--allow-disabled-algorithms`: accepted for
   CLI compatibility (JSON is always pretty, APKs are always reprocessed,
   `update` never signs and legacy signature algorithms are rejected);
@@ -119,9 +137,15 @@ local bubblewrap sandbox (there is no remote buildserver protocol);
 scanner signatures are built in. (`--servergitmirror` is not an upstream build
 flag; `servergitmirrors` remains repository configuration.)
 
-The recipe sees `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` and
-`$BUILD_DIR`. Steps run with `set -eu`, so a failure aborts the build. The
-resulting APK is verified for package, `versionCode` and `versionName`.
+Recipe commands get the upstream substitutions `$$SDK$$`, `$$NDK$$`,
+`$$COMMIT$$`, `$$VERSION$$` and `$$VERCODE$$`. `$$SDK$$` comes from
+`config.yml` `sdk_path` or `ANDROID_HOME`/`ANDROID_SDK_ROOT` (default
+`~/Android/Sdk`); `$$NDK$$` is resolved from `config.yml` `ndk_paths` using the
+recipe `ndk` identifier, falling back to `ANDROID_NDK_HOME`/`ANDROID_NDK` when
+no `ndk` is declared. The recipe also sees `$ANDROID_HOME`,
+`$ANDROID_SDK_ROOT` and `$BUILD_DIR`. Steps run with `set -eu`, so a failure
+aborts the build. The resulting APK is verified for package, `versionCode` and
+`versionName`.
 
 Recipe steps run inside an isolated build-server boundary implemented with
 bubblewrap: a new user/network/PID namespace (`--unshare-all`), no inherited
@@ -157,12 +181,25 @@ A PEM pair (`--key`/`--cert`) is also accepted, or a PKCS#11 token through
 (RSA or ECDSA P-256/P-384/P-521). PEM/PKCS#12 takes precedence when both are
 configured.
 
-Each APK is parsed natively, its package must exist in `metadata/`, and
-`Builds` must contain the matching `versionCode`. The signed APK is verified in
-Rust (v1/v2/v3 or HSM v2/v3) and its signer SHA-256 must equal the configured
-certificate before it is moved. An optional `<name>_src.tar.gz` is copied next
-to the APK. `APPID` or `APPID:VERCODE` filters the batch, and
-`--error-on-failed` makes any failure exit non-zero.
+Each APK is parsed natively, its package must exist in `metadata/`, and its
+file name must be `<package>_<versionCode>.apk`; `Builds` is not required. The
+per-app key alias follows upstream: `keyaliases` from `config.yml`, else
+`md5(appid)[:8]`; `--key-alias` is a fallback for single-key keystores. The
+signed APK is verified in Rust (v1/v2/v3 or HSM v2/v3) and its signer SHA-256
+must equal the selected certificate before it is moved. An optional
+`<name>_src.tar.gz` is copied next to the APK. After signing, `signer-index.json`
+and a signed `signer-index.jar` are written with the repository key alias. PEM /
+PKCS#12 signatures also write the APK Signature Scheme v4 sidecar
+`<apk>.idsig` (Merkle tree + RSA signature).
+`APPID` or `APPID:VERCODE` filters the batch, and `--error-on-failed` makes any
+failure exit non-zero.
+
+Missing aliases are generated natively: `apksigner-rs` creates an RSA 2048 key
+and self-signed certificate from `keydname`, adds it with a `friendlyName` and
+`localKeyId`, and rewrites the PKCS#12 with a SHA-256 MAC. `keytool` can list and
+use the resulting keystore. `signer-index.jar` is signed by the native JAR
+signer rather than `jarsigner`, so its signature bytes differ even though the
+content and signature verify.
 
 ### `fdroidserver install`
 
@@ -383,11 +420,20 @@ For source trees it scans text files and also reads `.so`/`.dex` bytes for the
 signature table. Findings include the path (or `apk!entry`) and, for text, the
 line of the first match.
 
+For APKs the scanner also enumerates the APK Signing Block and reports the
+known vendor blocks: `Google Play Signature aka "Frosting"` (0x2146444E),
+`Meituan payload` (0x71777777) and `Dependency metadata` (0x504B4453), matching
+upstream `scanner.py`.
+
 `--json` emits structured results; `-e/--exit-code` returns 1 when anything is
 found; `--exclude` skips path prefixes and `--no-binaries` disables binary
 detection. `--allow-debuggable`, `-f/--force` and `-r/--refresh` are accepted
-for compatibility. Permissions, remote signature caches and a byte-for-byte copy of the
-upstream database are still out of scope.
+for compatibility.
+
+**Known licensing gap:** upstream ships the SUSS signature dataset (and optional
+Exodus/ETIP tracker lists) under AGPL-3.0. This repository keeps an independent,
+hand-maintained table instead of copying that dataset, so class coverage and
+messages are not identical. Remote signature refresh is therefore a no-op.
 
 ### `fdroidserver import`
 
@@ -425,6 +471,15 @@ Gradle projects get `gradle: [yes]`, `jni/` adds `buildjni: [yes]` and a
 `.gitmodules` file adds `submodules: true`. Running `import` inside a git
 worktree without a source path writes `.fdroid.yml` instead of
 `metadata/<package>.yml`, using the repository origin.
+
+For the upstream-compatible generic path (git worktree or `--url`), versions are
+read from `versionCode`/`versionName` in Gradle when the manifest omits them, and
+the output is minimal: `License`, `RepoType`, `Repo`, `Builds` with
+`versionName`/`versionCode`/`commit`, `AutoUpdateMode`, `UpdateCheckMode`,
+`CurrentVersion` and `CurrentVersionCode`. No `Name`/`Summary`/`Description`/
+`Categories`, `subdir`, `build` or `output` are invented, and the worktree case
+does not add `disable:` (matching `fdroidserver 2.4.6`). Local source-path
+imports keep the richer template output.
 
 `--repo`, `--repo-type`, `--license`, `--categories`, `--subdir`, `--rev`,
 `--build-dir`, `--no-disable` and `--force` are available. Files are written in
@@ -467,6 +522,9 @@ non-zero.
 rewritten metadata to the surrounding git repository unless the worktree is
 dirty (`--allow-dirty` overrides that check).
 
+`lint` validates SPDX-style license tags and categories from `config/categories.yml`, prints upstream-compatible warnings and exits non-zero on any warning; `readmeta` and `lint` are silent on success like upstream; `readmeta` accepts
+`--json` as a local extension but no APPID positional argument.
+
 `--merge-request` requires exactly one APPID: it creates/checks out a branch
 named after the app, commits the metadata change, pushes
 `HEAD:refs/heads/<appid>` with `--force --set-upstream`, and adds GitLab
@@ -480,11 +538,13 @@ fdroidserver gpgsign --repo repo
 FDROIDSERVER_GPGHOME=~/.gnupg FDROIDSERVER_GPGKEY=ABCD1234 fdroidserver gpgsign
 ```
 
-Adds detached ASCII-armored `.asc` signatures with GnuPG to the published
-index files: `index-v2.json`, `index-v1.json`, `entry.json`,
-`altstore-index.json` and `signer-index.json` when present. APKs and
-`entry.jar` are not signed, matching `fdroidserver`. Existing signatures are
-kept (`skipped`) unless `--force` is passed, which re-signs them.
+Adds detached ASCII-armored `.asc` signatures with GnuPG to every top-level
+repository file that upstream signs: `index-v2.json`, `index-v1.json`,
+`entry.json`, APKs, `altstore-index.json` and `signer-index.json` when present.
+`entry.jar`, `index.jar`, `index.xml`, `index.css`, `index.html`, `index.png`
+and `index_unsigned.jar` are skipped, matching `fdroidserver`. Existing
+signatures are kept (`skipped`) unless `--force` is passed, which re-signs
+them.
 
 `--gpghome`/`FDROIDSERVER_GPGHOME` and `--gpgkey`/`FDROIDSERVER_GPGKEY` (or
 `gpghome`/`gpgkey` in `config.yml`) select the keyring and signing key. The
@@ -543,9 +603,10 @@ FDROIDSERVER_REPO_STOREPASS=... \
 fdroidserver signindex --repo repo
 ```
 
-Creates and signs `entry.jar` from the existing `entry.json`, verifies the JAR
-contents, writes `fingerprint.txt` and prints the SHA-256 certificate
-fingerprint. Options: `--key-alias`, `--apksigner`, `--keytool`.
+Signs every index present, like upstream: `index-v1.json` → `index-v1.jar`,
+`index_unsigned.jar` → `index.jar`, and `entry.json` → `entry.jar` when
+`entry.json` exists. Verifies the JAR contents, writes `fingerprint.txt` and
+prints the SHA-256 certificate fingerprint. Options: `--key-alias`.
 
 The JAR is signed in Rust by `apksigner-rs`. It accepts `--key`/`--cert` PEM,
 a PKCS#12 `--keystore` + `--storepass`, or a PKCS#11 HSM through
@@ -581,9 +642,6 @@ All variables use the `FDROIDSERVER_` prefix:
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `FDROIDSERVER_AAPT2` | update, build, install | Deprecated: manifests are parsed natively |
-| `FDROIDSERVER_APKSIGNER` | update, build, install, signindex | `apksigner` path |
-| `FDROIDSERVER_KEYTOOL` | signindex | `keytool` path |
 | `FDROIDSERVER_REPO_KEYSTORE` | signer, signindex, publish | PKCS#12 keystore |
 | `FDROIDSERVER_REPO_STOREPASS` | signer, signindex, publish | keystore password |
 | `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex, publish | key alias |
@@ -649,10 +707,12 @@ toolchains, Python) or when a `.py` file exists. External runtime tools
 explicitly out of scope (`git`, `rsync`, `gpg`, `sh`, bubblewrap) are allowed.
 The allowlist is empty: all production paths are native Rust. External tools
 are limited to `git`, `rsync`, `gpg`, the sandboxed recipe shell and
-bubblewrap. `keytool_fingerprint` extracts the certificate natively from the
-JAR's CMS block and no longer executes `keytool`.
+bubblewrap. `jar_fingerprint` extracts the certificate natively from the JAR's
+CMS block; no `keytool` process exists in the runtime.
 
-Real-signature and oracle tests are skipped unless configured:
+`FDROIDSERVER_AAPT2` and `FDROIDSERVER_APKSIGNER` are only read by tests as
+oracle tool paths; the binary itself never executes them. Real-signature and
+oracle tests are skipped unless configured:
 
 ```sh
 FDROIDSERVER_TEST_KEYSTORE=... \
@@ -672,7 +732,7 @@ cargo test --workspace
 | `init` (config, layout and signing key pair) | Implemented |
 | `update` (APK + metadata YAML) | Implemented |
 | `build` (local recipes, `Repo`, `srclibs`, `--no-refresh`) | Implemented |
-| `update` (`--rename-apks`, `--create-metadata`, `--delete-unknown`, compat flags) | Implemented |
+| `update` (`--rename-apks`, `--create-metadata`, `--delete-unknown`, `--use-date-from-apk`, empty repos, compat flags) | Implemented |
 | `publish` (sign `unsigned/` into `repo/`) | Implemented |
 | Isolated buildserver (no network, read-only root, masked home) | Implemented with bubblewrap |
 | `install` (adb) | Implemented |
@@ -683,7 +743,7 @@ cargo test --workspace
 | `readmeta` | Implemented |
 | `rewritemeta` (deterministic, data-loss safe) | Implemented |
 | `mirror` (indexes, APKs, hash verification, archive/logs/signatures/src) | Implemented |
-| `gpgsign` (detached `.asc` index signatures) | Implemented |
+| `gpgsign` (detached `.asc` for indexes, APKs and repo files) | Implemented |
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local/URL/templates, gradle/jni/submodules, `.fdroid.yml`) | Implemented |
 | `scanner` (broader signatures, APK/DEX/SO and binaries) | Implemented |

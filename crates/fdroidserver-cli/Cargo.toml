@@ -23,6 +23,7 @@ fdroidserver-index = { path = "../fdroidserver-index" }
 fdroidserver-mirror = { path = "../fdroidserver-mirror" }
 fdroidserver-repo = { path = "../fdroidserver-repo" }
 image.workspace = true
+qrcode.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 regex.workspace = true
@@ -32,6 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
+md-5.workspace = true
 time.workspace = true
 tokio.workspace = true
 zip.workspace = true

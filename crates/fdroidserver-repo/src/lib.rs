@@ -127,6 +127,7 @@ pub struct SourceRelease {
     pub permissions_sdk_23: Vec<SourcePermission>,
     pub features: Vec<String>,
     pub native_code: Vec<String>,
+    pub legacy_sig: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,12 +167,13 @@ impl NativeJarSigner {
         alias: impl Into<String>,
     ) -> Result<Self, RepoError> {
         let bytes = fs::read(keystore)?;
-        let identity = apksigner_rs::pkcs12::load_pkcs12(&bytes, storepass)
+        let alias = alias.into();
+        let identity = apksigner_rs::pkcs12::load_pkcs12_entry(&bytes, storepass, &alias)
             .map_err(|error| RepoError::Signing(error.to_string()))?;
         Ok(Self {
             key_pem: identity.key_pem(),
             cert_pem: identity.cert_pem(),
-            alias: alias.into(),
+            alias,
         })
     }
 
@@ -181,6 +183,11 @@ impl NativeJarSigner {
             cert_pem: fs::read_to_string(cert)?,
             alias: alias.into(),
         })
+    }
+
+    /// PEM certificate used to sign, for publishing `repo.crt`.
+    pub fn certificate_pem(&self) -> &str {
+        &self.cert_pem
     }
 }
 
@@ -211,9 +218,8 @@ impl JarSigner for NativeJarSigner {
 /// Reads the SHA-256 fingerprint of the single signing certificate in a JAR.
 ///
 /// The certificate is extracted natively from the CMS/PKCS#7 signature block
-/// (`META-INF/*.RSA`, `.DSA` or `.EC`). The `_keytool` parameter is kept for
-/// API compatibility with older callers and is no longer executed.
-pub fn keytool_fingerprint(_keytool: &Path, jar: &Path) -> Result<String, RepoError> {
+/// (`META-INF/*.RSA`, `.DSA` or `.EC`). No `keytool` process is involved.
+pub fn jar_fingerprint(jar: &Path) -> Result<String, RepoError> {
     use cms::cert::CertificateChoices;
     use cms::content_info::ContentInfo;
     use cms::signed_data::SignedData;
@@ -271,7 +277,11 @@ pub fn build_repository_spec(source: &SourceRepository) -> Result<RepositorySpec
             CategoryV2 {
                 icon: BTreeMap::new(),
                 name: localized(&category.name),
-                description: localized(&category.description),
+                description: if category.description.trim().is_empty() {
+                    LocalizedText::default()
+                } else {
+                    localized(&category.description)
+                },
             },
         );
     }
@@ -292,17 +302,17 @@ pub fn build_repository_spec(source: &SourceRepository) -> Result<RepositorySpec
             continue;
         }
         let name = localization_map(app, |item| &item.name);
-        let summary = localization_map(app, |item| &item.summary);
-        let description = localization_map(app, |item| &item.description);
+        let summary = localization_map_optional(app, |item| &item.summary);
+        let description = localization_map_optional(app, |item| &item.description);
         let mut metadata = MetadataV2 {
             name: Some(name),
-            summary: Some(summary),
-            description: Some(description),
+            summary: (!summary.is_empty()).then_some(summary),
+            description: (!description.is_empty()).then_some(description),
             added: app.added_millis,
             last_updated: app.last_updated_millis,
             website: app.website.clone(),
             changelog: app.changelog.clone(),
-            license: app.license.clone(),
+            license: app.license.clone().filter(|license| license != "Unknown"),
             source_code: app.source_code.clone(),
             issue_tracker: app.issue_tracker.clone(),
             translation: None,
@@ -319,6 +329,7 @@ pub fn build_repository_spec(source: &SourceRepository) -> Result<RepositorySpec
             tv_banner: None,
             video: None,
             screenshots: None,
+            suggested_version_code: None,
         };
         apply_assets(app, &mut metadata);
 
@@ -365,6 +376,7 @@ pub fn build_repository_spec(source: &SourceRepository) -> Result<RepositorySpec
                         .iter()
                         .map(|name| fdroidserver_index::FeatureV2 { name: name.clone() })
                         .collect(),
+                    legacy_sig: release.legacy_sig.clone(),
                 },
                 release_channels: release
                     .channels
@@ -407,12 +419,23 @@ fn localization_map(
     app: &SourceApplication,
     field: impl Fn(&SourceLocalization) -> &String,
 ) -> LocalizedText {
-    let mut map = BTreeMap::new();
-    for item in &app.localizations {
-        map.insert(item.locale.clone(), field(item).clone());
-    }
+    let mut map = localization_map_optional(app, field);
     if map.is_empty() {
         map.insert("en-US".to_owned(), app.package_name.clone());
+    }
+    map
+}
+
+fn localization_map_optional(
+    app: &SourceApplication,
+    field: impl Fn(&SourceLocalization) -> &String,
+) -> LocalizedText {
+    let mut map = BTreeMap::new();
+    for item in &app.localizations {
+        let value = field(item);
+        if !value.is_empty() {
+            map.insert(item.locale.clone(), value.clone());
+        }
     }
     map
 }
@@ -469,7 +492,14 @@ fn apply_assets(app: &SourceApplication, metadata: &mut MetadataV2) {
             _ => {}
         }
     }
-    metadata.screenshots = Some(screenshots);
+    if screenshots.phone.is_some()
+        || screenshots.seven_inch.is_some()
+        || screenshots.ten_inch.is_some()
+        || screenshots.wear.is_some()
+        || screenshots.tv.is_some()
+    {
+        metadata.screenshots = Some(screenshots);
+    }
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
@@ -894,6 +924,7 @@ mod tests {
                     permissions_sdk_23: vec![],
                     features: vec![],
                     native_code: vec![],
+                    legacy_sig: None,
                 }],
             }],
         }

@@ -94,11 +94,7 @@ fn stop(mut child: Child) {
 
 #[test]
 fn server_serves_repository_and_reports_health() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -127,10 +123,6 @@ fn server_serves_repository_and_reports_health() {
             &mirror_address,
             "--mirror",
             &format!("http://127.0.0.1:{broken}"),
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();

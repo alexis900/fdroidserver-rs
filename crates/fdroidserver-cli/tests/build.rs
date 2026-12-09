@@ -16,12 +16,8 @@ fn javac_dir() -> Option<PathBuf> {
 
 #[test]
 fn build_compiles_a_local_recipe_and_update_indexes_it() {
-    let (Some(aapt2), Some(apksigner), Some(javac_dir)) = (
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-        javac_dir(),
-    ) else {
-        eprintln!("skipping: AAPT2, apksigner or FDROIDSERVER_TEST_JAVAC is not set");
+    let Some(javac_dir) = javac_dir() else {
+        eprintln!("skipping: FDROIDSERVER_TEST_JAVAC is not set");
         return;
     };
     let keytool = javac_dir.join("keytool");
@@ -101,13 +97,16 @@ Builds:
       test -z "${{BUILD_LEAK_TOKEN:-}}" || {{ echo leaked > env-leak.txt; exit 12; }}
       test ! -e "$HOME/.ssh" || {{ echo leaked > home-leak.txt; exit 13; }}
       {network_check}
-      $AAPT2 link -o unsigned.apk -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest AndroidManifest.xml
+      test -d "$$SDK$$"
+      test "$$VERSION$$" = "1.0"
+      test "$$VERCODE$$" = "1"
+      $$SDK$$/build-tools/34.0.0/aapt2 link -o unsigned.apk -I "$ANDROID_HOME/platforms/android-34/android.jar" --manifest AndroidManifest.xml
       mkdir -p classes dex
       javac -source 8 -target 8 -d classes src/io/example/built/Main.java
-      $D8 --output dex classes/io/example/built/Main.class
+      $$SDK$$/build-tools/34.0.0/d8 --output dex classes/io/example/built/Main.class
       (cd dex && zip -q ../unsigned.apk classes.dex)
-      $ZIPALIGN -f 4 unsigned.apk aligned.apk
-      $APKSIGNER sign --ks test.p12 --ks-pass pass:testpass --key-pass pass:testpass --ks-key-alias test --out app-release.apk aligned.apk
+      $$SDK$$/build-tools/34.0.0/zipalign -f 4 unsigned.apk aligned.apk
+      $$SDK$$/build-tools/34.0.0/apksigner sign --ks test.p12 --ks-pass pass:testpass --key-pass pass:testpass --ks-key-alias test --out app-release.apk aligned.apk
     output: app-release.apk
 "#
         ),
@@ -156,10 +155,6 @@ Builds:
             repo.to_str().unwrap(),
             "--build-dir",
             build.to_str().unwrap(),
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
             "--no-refresh",
             "--scan-binary",
             "--server",
@@ -207,10 +202,6 @@ Builds:
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();

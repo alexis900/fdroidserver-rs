@@ -11,13 +11,13 @@ use anyhow::{Context, Result, bail};
 use axum::response::IntoResponse;
 use base64::Engine as _;
 use clap::{Parser, Subcommand};
-use fdroidserver_apk::{ApkReport, ApkVerifier, CommandApkVerifier};
+use fdroidserver_apk::{ApkReport, ApkVerifier, NativeApkVerifier};
 use fdroidserver_index::{
     MirrorV2, entry_for, serialize_entry, serialize_index, serialize_index_v1,
 };
 use fdroidserver_repo::{
-    SourceApplication, SourceCategory, SourceChannel, SourceLocalization, SourcePermission,
-    SourceRelease, SourceRepository, build_repository_spec,
+    SourceApplication, SourceCategory, SourceLocalization, SourcePermission, SourceRelease,
+    SourceRepository, build_repository_spec,
 };
 use regex::Regex;
 use rsa::pkcs8::EncodePrivateKey;
@@ -143,10 +143,6 @@ struct UpdateArgs {
     use_date_from_apk: bool,
     #[arg(short = 'w', long)]
     wiki: bool,
-    #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
-    aapt2: PathBuf,
-    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
-    apksigner: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -194,10 +190,6 @@ struct BuildArgs {
     /// Build entry by versionCode; defaults to the last one.
     #[arg(long)]
     version_code: Option<i64>,
-    #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
-    aapt2: PathBuf,
-    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
-    apksigner: PathBuf,
     /// Disable the isolated build sandbox (requires user namespaces for the default).
     #[arg(long)]
     no_sandbox: bool,
@@ -252,8 +244,6 @@ struct PublishArgs {
 
 #[derive(Debug, Parser)]
 struct ReadMetaArgs {
-    /// Only read these application IDs.
-    appids: Vec<String>,
     #[arg(long, default_value = "metadata")]
     metadata: PathBuf,
     #[arg(long)]
@@ -282,7 +272,7 @@ struct SignaturesArgs {
 struct NightlyArgs {
     /// Signed APK to publish as a nightly build.
     #[arg(long)]
-    apk: PathBuf,
+    apk: Option<PathBuf>,
     #[arg(long, default_value = "metadata")]
     metadata: PathBuf,
     #[arg(long, default_value = "repo")]
@@ -588,6 +578,9 @@ struct BuildRecipe {
     output: Option<String>,
     #[serde(default)]
     srclibs: Vec<String>,
+    /// NDK identifier (e.g. `r21`) or path; resolved through `ndk_paths`.
+    #[serde(default)]
+    ndk: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Parser)]
@@ -621,10 +614,6 @@ struct InstallArgs {
         default_value = "127.0.0.1:5037"
     )]
     adb_server: String,
-    #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
-    aapt2: PathBuf,
-    #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
-    apksigner: PathBuf,
 }
 
 #[derive(Debug, Parser)]
@@ -793,10 +782,18 @@ struct Config {
     servergitmirrors: Vec<GitMirrorConfig>,
     repo_key: Option<PathBuf>,
     repo_cert: Option<PathBuf>,
+    #[serde(alias = "repo_keyalias")]
     repo_key_alias: Option<String>,
     git_mirror_dir: Option<PathBuf>,
     gpghome: Option<PathBuf>,
     gpgkey: Option<String>,
+    sdk_path: Option<PathBuf>,
+    #[serde(default)]
+    ndk_paths: BTreeMap<String, PathBuf>,
+    repo_icon: Option<String>,
+    keydname: Option<String>,
+    #[serde(default)]
+    keyaliases: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -857,6 +854,8 @@ struct Metadata {
     categories: Vec<String>,
     #[serde(rename = "Donate", default)]
     donate: StringOrList,
+    #[serde(rename = "CurrentVersionCode", default)]
+    current_version_code: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -968,13 +967,20 @@ fn signapk(args: SignApkArgs) -> Result<()> {
 }
 
 fn signindex(args: SignIndexArgs) -> Result<()> {
-    let entry_bytes = std::fs::read(args.repo.join("entry.json")).context("reading entry.json")?;
-    let entry: fdroidserver_index::Entry =
-        serde_json::from_slice(&entry_bytes).context("parsing entry.json")?;
-    let index = std::fs::read(args.repo.join("index-v2.json")).context("reading index-v2.json")?;
-    if entry.index.sha256 != sha256_hex(&index) {
-        bail!("entry.json does not match index-v2.json");
-    }
+    let entry_bytes = match std::fs::read(args.repo.join("entry.json")) {
+        Ok(bytes) => {
+            let entry: fdroidserver_index::Entry =
+                serde_json::from_slice(&bytes).context("parsing entry.json")?;
+            let index =
+                std::fs::read(args.repo.join("index-v2.json")).context("reading index-v2.json")?;
+            if entry.index.sha256 != sha256_hex(&index) {
+                bail!("entry.json does not match index-v2.json");
+            }
+            Some(bytes)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context("reading entry.json"),
+    };
     let jar = args.repo.join("entry.jar");
     let key_alias = read_config()
         .repo_key_alias
@@ -999,21 +1005,23 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
             &cert_pem,
         )
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        apksigner_rs::jar::sign_jar_v1_with_key(
-            "entry.json",
-            &entry_bytes,
-            &signer,
-            &key_alias,
-            &jar,
-        )
-        .context("signing entry.jar with HSM")?;
+        if let Some(entry_bytes) = &entry_bytes {
+            apksigner_rs::jar::sign_jar_v1_with_key(
+                "entry.json",
+                entry_bytes,
+                &signer,
+                &key_alias,
+                &jar,
+            )
+            .context("signing entry.jar with HSM")?;
+        }
         let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         std::fs::write(
             args.repo.join("fingerprint.txt"),
             format!("{fingerprint}\n"),
         )?;
-        println!("signed {} fingerprint={fingerprint}", jar.display());
+        println!("signed fingerprint={fingerprint}");
         return Ok(());
     }
     let (key_pem, cert_pem, fingerprint) = if let (Some(key), Some(cert)) = (&args.key, &args.cert)
@@ -1040,9 +1048,10 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
             .keystore
             .context("--keystore or --key/--cert is required")?;
         let storepass = args.storepass.context("--storepass is required")?;
-        let identity = apksigner_rs::pkcs12::load_pkcs12(
+        let identity = apksigner_rs::pkcs12::load_pkcs12_entry(
             &std::fs::read(&keystore).with_context(|| format!("reading {}", keystore.display()))?,
             &storepass,
+            &key_alias,
         )
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         (
@@ -1051,20 +1060,68 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
             apksigner_rs::pkcs12::sha256_hex(&identity.cert_der),
         )
     };
-    apksigner_rs::jar::sign_jar_v1(
-        "entry.json",
-        &entry_bytes,
-        &key_pem,
-        &cert_pem,
-        &key_alias,
-        &jar,
-    )
-    .context("signing entry.jar in Rust")?;
+    if let Some(entry_bytes) = &entry_bytes {
+        apksigner_rs::jar::sign_jar_v1(
+            "entry.json",
+            entry_bytes,
+            &key_pem,
+            &cert_pem,
+            &key_alias,
+            &jar,
+        )
+        .context("signing entry.jar in Rust")?;
+    }
+
+    let v1_path = args.repo.join("index-v1.json");
+    if let Ok(v1_bytes) = std::fs::read(&v1_path) {
+        apksigner_rs::jar::sign_jar_v1(
+            "index-v1.json",
+            &v1_bytes,
+            &key_pem,
+            &cert_pem,
+            &key_alias,
+            &args.repo.join("index-v1.jar"),
+        )
+        .context("signing index-v1.jar in Rust")?;
+        println!("signed {}", args.repo.join("index-v1.jar").display());
+    }
+
+    let unsigned_jar = args.repo.join("index_unsigned.jar");
+    if let Ok(bytes) = std::fs::read(&unsigned_jar) {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .context("reading index_unsigned.jar")?;
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)?;
+            let name = entry.name()?.into_owned();
+            if name.starts_with("META-INF/") {
+                continue;
+            }
+            let mut content = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut content)?;
+            entries.push((name, content));
+        }
+        apksigner_rs::jar::sign_entries_v1(
+            &entries,
+            &key_pem,
+            &cert_pem,
+            &key_alias,
+            &args.repo.join("index.jar"),
+        )
+        .context("signing index.jar in Rust")?;
+        std::fs::remove_file(&unsigned_jar)?;
+        println!("signed {}", args.repo.join("index.jar").display());
+    }
+
     std::fs::write(
         args.repo.join("fingerprint.txt"),
         format!("{fingerprint}\n"),
     )?;
-    println!("signed {} fingerprint={fingerprint}", jar.display());
+    if entry_bytes.is_some() {
+        println!("signed {} fingerprint={fingerprint}", jar.display());
+    } else {
+        println!("signed index jars fingerprint={fingerprint}");
+    }
     Ok(())
 }
 
@@ -1145,6 +1202,29 @@ fn lint(args: LintArgs) -> Result<()> {
     let mut errors = 0usize;
     let mut warnings = 0usize;
     let mut metadata_packages = BTreeSet::new();
+    let category_keys: BTreeSet<String> = read_categories_config()?.into_keys().collect();
+    let approved_licenses: BTreeSet<&str> = [
+        "0BSD",
+        "Apache-2.0",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "CC0-1.0",
+        "GPL-2.0-only",
+        "GPL-2.0-or-later",
+        "GPL-3.0-only",
+        "GPL-3.0-or-later",
+        "ISC",
+        "LGPL-2.1-only",
+        "LGPL-2.1-or-later",
+        "LGPL-3.0-only",
+        "LGPL-3.0-or-later",
+        "MIT",
+        "MPL-2.0",
+        "Unlicense",
+    ]
+    .into_iter()
+    .collect();
+
     if !args.metadata.is_dir() {
         bail!(
             "metadata directory {} does not exist",
@@ -1191,7 +1271,7 @@ fn lint(args: LintArgs) -> Result<()> {
                 continue;
             }
         };
-        for field in ["Name", "Summary", "Description", "License"] {
+        for field in ["Name", "Summary", "Description"] {
             if value
                 .get(field)
                 .and_then(serde_yaml::Value::as_str)
@@ -1201,16 +1281,26 @@ fn lint(args: LintArgs) -> Result<()> {
                 errors += 1;
             }
         }
-        if value
+        if let Some(categories) = value
             .get("Categories")
             .and_then(serde_yaml::Value::as_sequence)
-            .is_none_or(Vec::is_empty)
         {
-            println!("warning: {}: no Categories", path.display());
-            warnings += 1;
+            for category in categories.iter().filter_map(serde_yaml::Value::as_str) {
+                if !category_keys.contains(category) {
+                    println!("{package}: Categories '{category}' is not valid");
+                    warnings += 1;
+                }
+            }
         }
-        if value.get("SourceCode").is_none() && value.get("Repo").is_none() {
-            println!("warning: {}: no SourceCode or Repo", path.display());
+        let license = value
+            .get("License")
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|license| !license.trim().is_empty())
+            .unwrap_or("Unknown");
+        if !approved_licenses.contains(license) {
+            println!(
+                "{package}: Unexpected license tag \"{license}\"! Only use FSF or OSI approved tags from https://spdx.org/license-list"
+            );
             warnings += 1;
         }
         if let Some(builds) = value.get("Builds").and_then(serde_yaml::Value::as_sequence) {
@@ -1257,14 +1347,9 @@ fn lint(args: LintArgs) -> Result<()> {
             }
         }
     }
-    if errors > 0 || (args.strict && warnings > 0) {
+    if errors > 0 || warnings > 0 {
         bail!("lint failed: {errors} errors, {warnings} warnings");
     }
-    println!(
-        "lint OK: {} metadata files, {} warnings",
-        metadata_packages.len(),
-        warnings
-    );
     Ok(())
 }
 
@@ -1545,10 +1630,19 @@ async fn deploy(args: DeployArgs) -> Result<()> {
     if destinations.is_empty() {
         destinations.extend(config.deploy_destination.clone());
     }
-    if destinations.is_empty() {
-        bail!("--destination or config.yml deploy_destinations is required");
+    if destinations.is_empty() && args.local_copy_dir.is_none() {
+        bail!("--destination, --local-copy-dir or config.yml deploy_destinations is required");
     }
     verify_repository(&args.repo)?;
+    if let Some(local_copy_dir) = &args.local_copy_dir {
+        deploy_local_copy(&args, local_copy_dir)?;
+        println!(
+            "deployed {} -> {}{}",
+            args.repo.display(),
+            local_copy_dir.display(),
+            if args.dry_run { " (dry-run)" } else { "" }
+        );
+    }
 
     let mut failures = Vec::new();
     for destination in &destinations {
@@ -1588,6 +1682,40 @@ async fn deploy(args: DeployArgs) -> Result<()> {
 
     if !failures.is_empty() {
         bail!("deploy finished with failures: {}", failures.join(", "));
+    }
+    Ok(())
+}
+
+fn deploy_local_copy(args: &DeployArgs, destination: &Path) -> Result<()> {
+    if args.dry_run {
+        return Ok(());
+    }
+    if !destination.is_absolute() {
+        bail!("local_copy_dir must be an absolute path");
+    }
+    std::fs::create_dir_all(destination)
+        .with_context(|| format!("creating {}", destination.display()))?;
+    let mut command = std::process::Command::new(&args.rsync);
+    command.args([
+        "--recursive",
+        "--safe-links",
+        "--times",
+        "--perms",
+        "--one-file-system",
+        "--delete",
+        "--chmod=Da+rx,Fa-x,a+r,u+w",
+    ]);
+    if !args.no_checksum {
+        command.arg("--checksum");
+    }
+    command
+        .arg(args.repo.display().to_string())
+        .arg(format!("{}/", destination.display()));
+    let status = command
+        .status()
+        .with_context(|| format!("running {}", args.rsync.display()))?;
+    if !status.success() {
+        bail!("rsync to {} failed", destination.display());
     }
     Ok(())
 }
@@ -1779,7 +1907,7 @@ async fn install(args: InstallArgs) -> Result<()> {
     if args.package.is_none() && !args.all {
         bail!("pass a package or --all");
     }
-    let verifier = CommandApkVerifier::new(args.aapt2, args.apksigner, Duration::from_secs(60));
+    let verifier = NativeApkVerifier::new(Duration::from_secs(60));
     let mut candidates = Vec::new();
     for path in apk_files(&args.repo)? {
         let report = verifier
@@ -1945,22 +2073,20 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
         }
     };
     let mut env: BTreeMap<String, String> = BTreeMap::new();
-    let sdk = std::env::var("ANDROID_HOME")
-        .or_else(|_| std::env::var("ANDROID_SDK_ROOT"))
-        .unwrap_or_else(|_| {
+    let config = read_config();
+    let sdk = config
+        .sdk_path
+        .clone()
+        .map(|path| path.display().to_string())
+        .or_else(|| std::env::var("ANDROID_HOME").ok())
+        .or_else(|| std::env::var("ANDROID_SDK_ROOT").ok())
+        .unwrap_or_else(|| {
             std::env::var("HOME")
                 .map(|home| format!("{home}/Android/Sdk"))
                 .unwrap_or_default()
         });
     env.insert("ANDROID_HOME".to_owned(), sdk.clone());
     env.insert("ANDROID_SDK_ROOT".to_owned(), sdk.clone());
-    env.insert("AAPT2".to_owned(), absolute_tool(&args.aapt2));
-    env.insert("APKSIGNER".to_owned(), absolute_tool(&args.apksigner));
-    env.insert(
-        "ZIPALIGN".to_owned(),
-        format!("{sdk}/build-tools/34.0.0/zipalign"),
-    );
-    env.insert("D8".to_owned(), format!("{sdk}/build-tools/34.0.0/d8"));
     env.insert("BUILD_DIR".to_owned(), source.display().to_string());
     for srclib in &recipe.srclibs {
         let (name, revision) = srclib
@@ -2004,13 +2130,7 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
     }
     sandbox.allow_rw(&source);
     sandbox.allow_rw(&args.build_dir);
-    for tool in [
-        &sdk,
-        &absolute_tool(&args.aapt2),
-        &absolute_tool(&args.apksigner),
-    ] {
-        sandbox.allow_ro(tool);
-    }
+    sandbox.allow_ro(&sdk);
 
     let workdir = match &recipe.subdir {
         Some(subdir) => source.join(subdir),
@@ -2038,13 +2158,23 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
             );
         }
     }
+    let ndk = recipe_ndk(recipe.ndk.as_ref(), &config.ndk_paths);
+    let substitute = |script: &str| -> String {
+        script
+            .replace("$$SDK$$", &sdk)
+            .replace("$$NDK$$", &ndk)
+            .replace("$$COMMIT$$", recipe.commit.as_deref().unwrap_or_default())
+            .replace("$$VERSION$$", &recipe.version_name)
+            .replace("$$VERCODE$$", &recipe.version_code.to_string())
+    };
     for step in [
         recipe.init.as_deref(),
         recipe.prebuild.as_deref(),
         Some(recipe.build.as_str()),
     ] {
         let Some(script) = step else { continue };
-        run_script(script, &workdir, &env, &sandbox)?;
+        let script = substitute(script);
+        run_script(&script, &workdir, &env, &sandbox)?;
     }
 
     let output = match &recipe.output {
@@ -2079,11 +2209,7 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
         }
     }
 
-    let verifier = CommandApkVerifier::new(
-        args.aapt2.clone(),
-        args.apksigner.clone(),
-        Duration::from_secs(60),
-    );
+    let verifier = NativeApkVerifier::new(Duration::from_secs(60));
     let report = verifier
         .verify(&destination)
         .await
@@ -2159,6 +2285,7 @@ impl ApkSigningIdentity {
 }
 
 struct IdentityOptions<'a> {
+    alias: &'a str,
     key: Option<&'a Path>,
     cert: Option<&'a Path>,
     keystore: Option<&'a Path>,
@@ -2181,6 +2308,7 @@ fn load_apk_identity(options: IdentityOptions<'_>) -> Result<ApkSigningIdentity>
             options.cert,
             options.keystore,
             options.storepass,
+            options.alias,
         )?;
         let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
@@ -2218,18 +2346,56 @@ fn load_apk_identity(options: IdentityOptions<'_>) -> Result<ApkSigningIdentity>
 }
 
 fn publish(args: PublishArgs) -> Result<()> {
-    let identity = load_apk_identity(IdentityOptions {
-        key: args.key.as_deref(),
-        cert: args.cert.as_deref(),
-        keystore: args.keystore.as_deref(),
-        storepass: args.storepass.as_deref(),
-        hsm_module: args.hsm_module.as_deref(),
-        hsm_token: args.hsm_token.as_deref(),
-        hsm_pin: args.hsm_pin.as_deref(),
-        hsm_key: args.hsm_key.as_deref(),
-        hsm_cert: args.hsm_cert.as_deref(),
-    })?;
+    let config = read_config();
     std::fs::create_dir_all(&args.repo)?;
+    let hsm_configured = args.hsm_module.is_some()
+        && args.hsm_token.is_some()
+        && args.hsm_pin.is_some()
+        && args.hsm_key.is_some()
+        && args.hsm_cert.is_some();
+    let fixed_identity =
+        if args.key.is_some() || args.cert.is_some() || (hsm_configured && args.keystore.is_none())
+        {
+            Some(load_apk_identity(IdentityOptions {
+                alias: &args.key_alias,
+                key: args.key.as_deref(),
+                cert: args.cert.as_deref(),
+                keystore: None,
+                storepass: None,
+                hsm_module: args.hsm_module.as_deref(),
+                hsm_token: args.hsm_token.as_deref(),
+                hsm_pin: args.hsm_pin.as_deref(),
+                hsm_key: args.hsm_key.as_deref(),
+                hsm_cert: args.hsm_cert.as_deref(),
+            })?)
+        } else {
+            None
+        };
+    let storepass = if fixed_identity.is_none() {
+        Some(
+            args.storepass
+                .clone()
+                .or_else(|| std::env::var("FDROIDSERVER_REPO_STOREPASS").ok())
+                .context("--storepass or FDROIDSERVER_REPO_STOREPASS is required")?,
+        )
+    } else {
+        None
+    };
+    let keystore_path = if fixed_identity.is_none() {
+        Some(
+            args.keystore
+                .clone()
+                .or_else(|| std::env::var_os("FDROIDSERVER_REPO_KEYSTORE").map(PathBuf::from))
+                .context("--keystore or FDROIDSERVER_REPO_KEYSTORE is required")?,
+        )
+    } else {
+        None
+    };
+    let mut keystore_bytes = if let Some(keystore) = &keystore_path {
+        std::fs::read(keystore).with_context(|| format!("reading {}", keystore.display()))?
+    } else {
+        Vec::new()
+    };
 
     let (filter_app, filter_code) = match &args.appid {
         Some(value) => match value.split_once(':') {
@@ -2262,6 +2428,7 @@ fn publish(args: PublishArgs) -> Result<()> {
     }
 
     let mut failures = Vec::new();
+    let mut published: BTreeMap<String, String> = BTreeMap::new();
     for path in apks {
         let info = match fdroidserver_apk::manifest::parse_apk(&path) {
             Ok(info) => info,
@@ -2281,18 +2448,129 @@ fn publish(args: PublishArgs) -> Result<()> {
         {
             continue;
         }
-        match publish_one(&args, &path, &info, &identity) {
-            Ok(target) => println!(
-                "published {} {} ({}) -> {}",
+        let metadata_path = args.metadata.join(format!("{}.yml", info.package_name));
+        if !metadata_path.is_file() {
+            eprintln!(
+                "{}: unexpected package {}: {} is missing",
+                path.display(),
                 info.package_name,
-                info.version_name,
-                info.version_code,
-                target.display()
-            ),
+                metadata_path.display()
+            );
+            failures.push(path);
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if args.repo.join(&file_name).exists() {
+            eprintln!(
+                "{}: {file_name} already exists in {}",
+                path.display(),
+                args.repo.display()
+            );
+            failures.push(path);
+            continue;
+        }
+        let alias = publish_key_alias(&info.package_name, &config);
+        let loaded_identity;
+        let identity = if let Some(identity) = &fixed_identity {
+            identity
+        } else {
+            let storepass = storepass.as_deref().unwrap_or_default();
+            let mut loaded =
+                apksigner_rs::pkcs12::load_pkcs12_entry(&keystore_bytes, storepass, &alias)
+                    .or_else(|error| {
+                        if alias != args.key_alias {
+                            apksigner_rs::pkcs12::load_pkcs12_entry(
+                                &keystore_bytes,
+                                storepass,
+                                &args.key_alias,
+                            )
+                        } else {
+                            Err(error)
+                        }
+                    });
+            if loaded.is_err() {
+                let keydname = config
+                    .keydname
+                    .clone()
+                    .unwrap_or_else(|| "CN=F-Droid".to_owned());
+                let generated = apksigner_rs::pkcs12::generate_rsa_entry(&alias, &keydname, 2048)?;
+                let mut entries =
+                    apksigner_rs::pkcs12::load_pkcs12_entries(&keystore_bytes, storepass)?;
+                entries.push(generated);
+                keystore_bytes = apksigner_rs::pkcs12::create_pkcs12(&entries, storepass)?;
+                if let Some(keystore) = &keystore_path {
+                    std::fs::write(keystore, &keystore_bytes)
+                        .with_context(|| format!("writing {}", keystore.display()))?;
+                }
+                loaded =
+                    apksigner_rs::pkcs12::load_pkcs12_entry(&keystore_bytes, storepass, &alias);
+            }
+            match loaded {
+                Ok(identity) => {
+                    loaded_identity = ApkSigningIdentity::Pem {
+                        key_pem: identity.key_pem(),
+                        cert_pem: identity.cert_pem(),
+                        fingerprint: apksigner_rs::pkcs12::sha256_hex(&identity.cert_der),
+                    };
+                    &loaded_identity
+                }
+                Err(error) => {
+                    eprintln!(
+                        "{}: key alias {alias} is not available ({error}); key generation is not implemented",
+                        path.display()
+                    );
+                    failures.push(path);
+                    continue;
+                }
+            }
+        };
+        match publish_one(&args, &path, &info, identity, &alias) {
+            Ok(target) => {
+                println!(
+                    "published {} {} ({}) -> {}",
+                    info.package_name,
+                    info.version_name,
+                    info.version_code,
+                    target.display()
+                );
+                published.insert(info.package_name.clone(), identity.fingerprint().to_owned());
+            }
             Err(error) => {
                 eprintln!("{}: {error:#}", path.display());
                 failures.push(path);
             }
+        }
+    }
+
+    if !published.is_empty() {
+        let repo_alias = config
+            .repo_key_alias
+            .clone()
+            .unwrap_or_else(|| args.key_alias.clone());
+        if let Some(identity) = &fixed_identity {
+            if let ApkSigningIdentity::Pem {
+                key_pem, cert_pem, ..
+            } = identity
+            {
+                write_signer_index(&args.repo, &published, key_pem, cert_pem, &repo_alias)?;
+            } else {
+                write_signer_index_json(&args.repo, &published)?;
+            }
+        } else {
+            let storepass = storepass.as_deref().unwrap_or_default();
+            let repo_identity =
+                apksigner_rs::pkcs12::load_pkcs12_entry(&keystore_bytes, storepass, &repo_alias)
+                    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            write_signer_index(
+                &args.repo,
+                &published,
+                &repo_identity.key_pem(),
+                &repo_identity.cert_pem(),
+                &repo_alias,
+            )?;
         }
     }
     if !failures.is_empty() {
@@ -2304,11 +2582,76 @@ fn publish(args: PublishArgs) -> Result<()> {
     Ok(())
 }
 
+fn publish_key_alias(appid: &str, config: &Config) -> String {
+    fn digest(value: &str) -> String {
+        use md5::{Digest, Md5};
+        let hex = format!("{:x}", Md5::digest(value.as_bytes()));
+        hex[..8].to_owned()
+    }
+    match config.keyaliases.get(appid) {
+        Some(alias) if alias.starts_with('@') => digest(&alias[1..]),
+        Some(alias) => alias.clone(),
+        None => digest(appid),
+    }
+}
+
+fn signer_index_json(published: &BTreeMap<String, String>) -> String {
+    format!(
+        "{{{}}}",
+        published
+            .iter()
+            .map(|(appid, fingerprint)| format!(
+                "{}: {{\"signer\": {}}}",
+                serde_json::to_string(appid).unwrap_or_else(|_| format!("\"{appid}\"")),
+                serde_json::to_string(fingerprint).unwrap_or_else(|_| format!("\"{fingerprint}\""))
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn write_signer_index_json(repo: &Path, published: &BTreeMap<String, String>) -> Result<()> {
+    std::fs::write(repo.join("signer-index.json"), signer_index_json(published))?;
+    Ok(())
+}
+
+fn write_signer_index(
+    repo: &Path,
+    published: &BTreeMap<String, String>,
+    key_pem: &str,
+    cert_pem: &str,
+    alias: &str,
+) -> Result<()> {
+    use std::io::Write as _;
+    let json = signer_index_json(published);
+    std::fs::write(repo.join("signer-index.json"), &json)?;
+    let jar_path = repo.join("signer-index.jar");
+    let file = std::fs::File::create(&jar_path)
+        .with_context(|| format!("creating {}", jar_path.display()))?;
+    let mut jar = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    jar.start_file("signer-index.json", options)?;
+    jar.write_all(json.as_bytes())?;
+    jar.finish()?;
+    apksigner_rs::jar::sign_jar_v1(
+        "signer-index.json",
+        json.as_bytes(),
+        key_pem,
+        cert_pem,
+        alias,
+        &jar_path,
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    Ok(())
+}
+
 fn publish_one(
     args: &PublishArgs,
     path: &Path,
     info: &fdroidserver_apk::manifest::ManifestInfo,
     identity: &ApkSigningIdentity,
+    alias: &str,
 ) -> Result<PathBuf> {
     let metadata_path = args.metadata.join(format!("{}.yml", info.package_name));
     if !metadata_path.is_file() {
@@ -2318,34 +2661,22 @@ fn publish_one(
             metadata_path.display()
         );
     }
-    let metadata: BuildMetadata = serde_yaml::from_str(
-        &std::fs::read_to_string(&metadata_path)
-            .with_context(|| format!("reading {}", metadata_path.display()))?,
-    )
-    .with_context(|| format!("parsing {}", metadata_path.display()))?;
-    if !metadata
-        .builds
-        .iter()
-        .any(|build| build.version_code == info.version_code)
-    {
-        bail!(
-            "{} has no Builds entry with versionCode {}",
-            metadata_path.display(),
-            info.version_code
-        );
-    }
     let name = path
         .file_name()
         .context("unsigned APK has no file name")?
         .to_string_lossy()
         .into_owned();
+    let expected = format!("{}_{}.apk", info.package_name, info.version_code);
+    if name != expected {
+        bail!("invalid name for published file: {name} (expected {expected})");
+    }
     let target = args.repo.join(&name);
     if target.exists() {
         bail!("{} already exists in {}", name, args.repo.display());
     }
     let temporary = args.repo.join(format!(".{name}.tmp"));
     identity
-        .sign(path, &temporary, &args.key_alias, args.min_sdk)
+        .sign(path, &temporary, alias, args.min_sdk)
         .with_context(|| format!("signing {}", path.display()))?;
     let verified = apksigner_rs::verify_apk_signature(&temporary);
     let verified = match verified {
@@ -2365,6 +2696,14 @@ fn publish_one(
     }
     std::fs::rename(&temporary, &target)
         .with_context(|| format!("moving signed APK to {}", target.display()))?;
+    if let ApkSigningIdentity::Pem {
+        key_pem, cert_pem, ..
+    } = identity
+    {
+        let idsig = PathBuf::from(format!("{}.idsig", target.display()));
+        apksigner_rs::v4::sign_apk_v4(&target, &idsig, key_pem, cert_pem)
+            .with_context(|| format!("writing {}", idsig.display()))?;
+    }
     let stem = name.trim_end_matches(".apk");
     let tarball = args.unsigned.join(format!("{stem}_src.tar.gz"));
     if tarball.is_file() {
@@ -2378,6 +2717,7 @@ fn load_signing_identity(
     cert: Option<&Path>,
     keystore: Option<&Path>,
     storepass: Option<&str>,
+    alias: &str,
 ) -> Result<(String, String)> {
     if let (Some(key), Some(cert)) = (key, cert) {
         let key_pem =
@@ -2388,9 +2728,10 @@ fn load_signing_identity(
     }
     let keystore = keystore.context("--keystore or --key/--cert is required")?;
     let storepass = storepass.context("--storepass is required")?;
-    let identity = apksigner_rs::pkcs12::load_pkcs12(
+    let identity = apksigner_rs::pkcs12::load_pkcs12_entry(
         &std::fs::read(keystore).with_context(|| format!("reading {}", keystore.display()))?,
         storepass,
+        alias,
     )
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     Ok((identity.key_pem(), identity.cert_pem()))
@@ -2429,8 +2770,6 @@ fn readmeta(args: ReadMetaArgs) -> Result<()> {
         }
     }
     files.sort();
-    let wanted: BTreeSet<&str> = args.appids.iter().map(String::as_str).collect();
-    let mut found = BTreeSet::new();
     let mut summaries = BTreeMap::new();
     let mut errors = Vec::new();
     for path in files {
@@ -2439,20 +2778,11 @@ fn readmeta(args: ReadMetaArgs) -> Result<()> {
             .and_then(|stem| stem.to_str())
             .unwrap_or_default()
             .to_owned();
-        if !wanted.is_empty() && !wanted.contains(appid.as_str()) {
-            continue;
-        }
-        found.insert(appid.clone());
         match read_metadata_summary(&path) {
             Ok(summary) => {
                 summaries.insert(appid, summary);
             }
             Err(error) => errors.push(format!("{}: {error:#}", path.display())),
-        }
-    }
-    for appid in &wanted {
-        if !found.contains(*appid) {
-            errors.push(format!("{appid}: metadata file not found"));
         }
     }
     if !errors.is_empty() {
@@ -2461,26 +2791,9 @@ fn readmeta(args: ReadMetaArgs) -> Result<()> {
         }
         bail!("readmeta failed: {} error(s)", errors.len());
     }
+    // fdroidserver's readmeta is silent unless it finds metadata problems.
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summaries)?);
-    } else {
-        for (appid, summary) in &summaries {
-            let builds = if summary.builds.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " builds={}",
-                    summary
-                        .builds
-                        .iter()
-                        .map(i64::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",")
-                )
-            };
-            println!("{appid}: {} ({}){}", summary.name, summary.license, builds);
-        }
-        println!("read {} metadata file(s)", summaries.len());
     }
     Ok(())
 }
@@ -2810,7 +3123,14 @@ fn rewritemeta(args: RewritemetaArgs) -> Result<()> {
 }
 
 fn canonical_metadata(text: &str) -> Result<String> {
-    let value: serde_yaml::Value = serde_yaml::from_str(text).context("invalid YAML")?;
+    let mut value: serde_yaml::Value = serde_yaml::from_str(text).context("invalid YAML")?;
+    if let Some(mapping) = value.as_mapping_mut() {
+        for (key, default) in [("AutoUpdateMode", "None"), ("UpdateCheckMode", "None")] {
+            mapping
+                .entry(serde_yaml::Value::String(key.to_owned()))
+                .or_insert_with(|| serde_yaml::Value::String(default.to_owned()));
+        }
+    }
     if !matches!(value, serde_yaml::Value::Mapping(_)) {
         bail!("metadata must be a YAML mapping");
     }
@@ -3468,12 +3788,15 @@ fn hex_digest(bytes: &[u8]) -> String {
     output
 }
 
-const GPG_SIGNED_FILES: &[&str] = &[
-    "altstore-index.json",
-    "entry.json",
-    "index-v1.json",
-    "index-v2.json",
-    "signer-index.json",
+const NO_GPG_SIGNED_FILES: &[&str] = &[
+    "entry.jar",
+    "index-v1.jar",
+    "index.css",
+    "index.html",
+    "index.jar",
+    "index.png",
+    "index.xml",
+    "signer-index.jar",
 ];
 
 fn gpgsign(args: GpgsignArgs) -> Result<()> {
@@ -3489,11 +3812,23 @@ fn gpgsign(args: GpgsignArgs) -> Result<()> {
     let mut signed = 0usize;
     let mut skipped = 0usize;
     let mut failures = 0usize;
-    for name in GPG_SIGNED_FILES {
+    let mut files: Vec<String> = std::fs::read_dir(&args.repo)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.') && name.contains('.'))
+        .filter(|name| {
+            !(name.ends_with(".asc")
+                || name.ends_with(".sig")
+                || name.ends_with(".idsig")
+                || name.ends_with(".log.gz"))
+        })
+        .filter(|name| !NO_GPG_SIGNED_FILES.contains(&name.as_str()))
+        .filter(|name| name != "index_unsigned.jar")
+        .collect();
+    files.sort();
+    for name in &files {
         let file = args.repo.join(name);
-        if !file.is_file() {
-            continue;
-        }
         let signature = args.repo.join(format!("{name}.asc"));
         if signature.exists() && !args.force {
             skipped += 1;
@@ -4323,11 +4658,12 @@ fn import_source(args: ImportArgs) -> Result<()> {
         .context("AndroidManifest.xml has no package attribute")?;
     let version_name =
         capture_xml_attribute(&manifest_tag, r#"\bandroid:versionName\s*=\s*"([^"]+)""#);
-    let version_code =
+    let manifest_version_code =
         capture_xml_attribute(&manifest_tag, r#"\bandroid:versionCode\s*=\s*"([0-9]+)""#)
             .map(|value| value.parse::<i64>().context("parsing android:versionCode"))
-            .transpose()?
-            .unwrap_or(0);
+            .transpose()?;
+    let (gradle_version_name, gradle_version_code) = gradle_version(&source);
+    let version_code = manifest_version_code.or(gradle_version_code).unwrap_or(0);
     if version_code == 0 {
         eprintln!(
             "warning: no android:versionCode in {manifest:?}",
@@ -4339,7 +4675,14 @@ fn import_source(args: ImportArgs) -> Result<()> {
         .and_then(|parent| parent.strip_prefix(&source).ok())
         .filter(|parent| !parent.as_os_str().is_empty())
         .map(|parent| parent.to_string_lossy().replace('\\', "/"));
-    let subdir = args.subdir.clone().or(relative);
+    let template = detect_import_template(&source)?;
+    let generic = template.kind == ImportTemplateKind::None;
+    let minimal = generic && (local_metadata || args.url.is_some());
+    let subdir = if minimal {
+        args.subdir.clone()
+    } else {
+        args.subdir.clone().or(relative)
+    };
     let project = subdir
         .as_deref()
         .map(|subdir| source.join(subdir))
@@ -4365,12 +4708,15 @@ fn import_source(args: ImportArgs) -> Result<()> {
         .description
         .clone()
         .unwrap_or_else(|| "TODO: describe this application.\n".to_owned());
-    let version_name = version_name.or_else(|| template.version_name.clone());
+    let version_name = version_name
+        .or(gradle_version_name)
+        .or_else(|| template.version_name.clone());
     let version_code = if version_code == 0 {
         template.version_code.unwrap_or(0)
     } else {
         version_code
     };
+    let version_name = version_name.or_else(|| minimal.then(|| "Unknown".to_owned()));
     let (mut source_code, issue_tracker) = template_source_links(args.url.as_deref());
     if source_code.is_none() {
         source_code = template.repository.clone();
@@ -4393,7 +4739,7 @@ fn import_source(args: ImportArgs) -> Result<()> {
                 .collect()
         })
         .filter(|categories: &Vec<String>| !categories.is_empty())
-        .unwrap_or_else(|| vec!["Uncategorized".to_owned()]);
+        .unwrap_or_default();
     let destination = if local_metadata {
         PathBuf::from(".fdroid.yml")
     } else {
@@ -4417,7 +4763,7 @@ fn import_source(args: ImportArgs) -> Result<()> {
         serde_yaml::Value::String("versionCode".to_owned()),
         serde_yaml::Value::Number(version_code.into()),
     );
-    if !args.no_disable {
+    if !(args.no_disable || (minimal && local_metadata)) {
         build.insert(
             serde_yaml::Value::String("disable".to_owned()),
             serde_yaml::Value::String(
@@ -4437,14 +4783,16 @@ fn import_source(args: ImportArgs) -> Result<()> {
             serde_yaml::Value::String(subdir.clone()),
         );
     }
-    build.insert(
-        serde_yaml::Value::String("build".to_owned()),
-        serde_yaml::Value::String("echo \"TODO: set the build command\"\n".to_owned()),
-    );
-    build.insert(
-        serde_yaml::Value::String("output".to_owned()),
-        serde_yaml::Value::String("app-release.apk".to_owned()),
-    );
+    if !minimal {
+        build.insert(
+            serde_yaml::Value::String("build".to_owned()),
+            serde_yaml::Value::String("echo \"TODO: set the build command\"\n".to_owned()),
+        );
+        build.insert(
+            serde_yaml::Value::String("output".to_owned()),
+            serde_yaml::Value::String("app-release.apk".to_owned()),
+        );
+    }
     if source.join(".gitmodules").is_file() {
         build.insert(
             serde_yaml::Value::String("submodules".to_owned()),
@@ -4470,31 +4818,35 @@ fn import_source(args: ImportArgs) -> Result<()> {
     }
 
     let mut app = serde_yaml::Mapping::new();
-    app.insert(
-        serde_yaml::Value::String("Categories".to_owned()),
-        serde_yaml::Value::Sequence(
-            categories
-                .into_iter()
-                .map(serde_yaml::Value::String)
-                .collect(),
-        ),
-    );
+    if !categories.is_empty() {
+        app.insert(
+            serde_yaml::Value::String("Categories".to_owned()),
+            serde_yaml::Value::Sequence(
+                categories
+                    .into_iter()
+                    .map(serde_yaml::Value::String)
+                    .collect(),
+            ),
+        );
+    }
     app.insert(
         serde_yaml::Value::String("License".to_owned()),
         serde_yaml::Value::String(license),
     );
-    app.insert(
-        serde_yaml::Value::String("Name".to_owned()),
-        serde_yaml::Value::String(name),
-    );
-    app.insert(
-        serde_yaml::Value::String("Summary".to_owned()),
-        serde_yaml::Value::String(format!("Imported from {source_label}")),
-    );
-    app.insert(
-        serde_yaml::Value::String("Description".to_owned()),
-        serde_yaml::Value::String(description),
-    );
+    if !minimal {
+        app.insert(
+            serde_yaml::Value::String("Name".to_owned()),
+            serde_yaml::Value::String(name),
+        );
+        app.insert(
+            serde_yaml::Value::String("Summary".to_owned()),
+            serde_yaml::Value::String(format!("Imported from {source_label}")),
+        );
+        app.insert(
+            serde_yaml::Value::String("Description".to_owned()),
+            serde_yaml::Value::String(description),
+        );
+    }
     app.insert(
         serde_yaml::Value::String("RepoType".to_owned()),
         serde_yaml::Value::String(args.repo_type),
@@ -4583,6 +4935,59 @@ enum ImportTemplateKind {
     None,
     Flutter,
     ReactNative,
+}
+
+fn gradle_version(source: &Path) -> (Option<String>, Option<i64>) {
+    fn walk(
+        directory: &Path,
+        name: &mut Option<String>,
+        code: &mut Option<i64>,
+        depth: usize,
+        code_regex: &Regex,
+        name_regex: &Regex,
+    ) {
+        if depth > 6 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, name, code, depth + 1, code_regex, name_regex);
+                continue;
+            }
+            let Some(file) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if file != "build.gradle" && file != "build.gradle.kts" {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(value) = code_regex
+                .captures(&text)
+                .and_then(|captures| captures.get(1))
+                .and_then(|value| value.as_str().parse::<i64>().ok())
+            {
+                *code = Some(value);
+            }
+            if let Some(value) = name_regex
+                .captures(&text)
+                .and_then(|captures| captures.get(1))
+            {
+                *name = Some(value.as_str().to_owned());
+            }
+        }
+    }
+    let mut name = None;
+    let mut code = None;
+    let code_regex = Regex::new(r#"versionCode\s+(\d+)"#).expect("versionCode regex");
+    let name_regex = Regex::new(r#"versionName\s+["']([^"']+)["']"#).expect("versionName regex");
+    walk(source, &mut name, &mut code, 0, &code_regex, &name_regex);
+    (name, code)
 }
 
 #[derive(Default)]
@@ -4992,7 +5397,79 @@ fn scanner(args: ScannerArgs) -> Result<()> {
     Ok(())
 }
 
+const APK_SIGNING_BLOCK_IDS: &[(u32, &str)] = &[
+    (0x2146_444E, "Google Play Signature aka \"Frosting\""),
+    (0x7177_7777, "Meituan payload"),
+    (0x504B_4453, "Dependency metadata"),
+];
+
+fn scan_signing_blocks(path: &Path, findings: &mut Vec<ScanFinding>) -> Result<()> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let search_start = bytes.len().saturating_sub(65_557);
+    let Some(eocd) = (search_start..bytes.len().saturating_sub(3))
+        .rev()
+        .find(|offset| bytes.get(*offset..*offset + 4) == Some(b"PK\x05\x06"))
+    else {
+        return Ok(());
+    };
+    let read_u32 = |offset: usize| -> Option<usize> {
+        bytes
+            .get(offset..offset + 4)
+            .map(|raw| u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize)
+    };
+    let Some(cd_offset) = read_u32(eocd + 16) else {
+        return Ok(());
+    };
+    if cd_offset < 32 || bytes.get(cd_offset - 16..cd_offset) != Some(b"APK Sig Block 42") {
+        return Ok(());
+    }
+    let Some(block_size) = bytes.get(cd_offset - 24..cd_offset - 16).map(|raw| {
+        u64::from_le_bytes([
+            raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+        ]) as usize
+    }) else {
+        return Ok(());
+    };
+    if block_size < 24 || block_size > cd_offset - 8 {
+        return Ok(());
+    }
+    let block_start = cd_offset - block_size - 8;
+    let Some(pairs_end) = cd_offset.checked_sub(24) else {
+        return Ok(());
+    };
+    let mut cursor = block_start + 8;
+    while cursor + 8 <= pairs_end {
+        let Some(length) = bytes.get(cursor..cursor + 8).map(|raw| {
+            u64::from_le_bytes([
+                raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+            ]) as usize
+        }) else {
+            break;
+        };
+        if length < 4 || cursor + 8 + length > pairs_end {
+            break;
+        }
+        let id = u32::from_le_bytes([
+            bytes[cursor + 8],
+            bytes[cursor + 9],
+            bytes[cursor + 10],
+            bytes[cursor + 11],
+        ]);
+        if let Some((_, label)) = APK_SIGNING_BLOCK_IDS.iter().find(|(known, _)| *known == id) {
+            findings.push(ScanFinding {
+                anti_feature: "NonFreeAssets".to_owned(),
+                path: path.display().to_string(),
+                line: None,
+                signature: (*label).to_owned(),
+            });
+        }
+        cursor += 8 + length;
+    }
+    Ok(())
+}
+
 fn scan_apk(path: &Path, findings: &mut Vec<ScanFinding>) -> Result<()> {
+    scan_signing_blocks(path, findings)?;
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut archive =
         zip::ZipArchive::new(file).with_context(|| format!("reading {}", path.display()))?;
@@ -5620,7 +6097,7 @@ fn ci_repository() -> Option<String> {
 }
 
 fn nightly(args: NightlyArgs) -> Result<()> {
-    let apk = args.file.clone().unwrap_or_else(|| args.apk.clone());
+    let apk = args.file.clone().or_else(|| args.apk.clone());
     if args.show_secret_var {
         if let Some(keystore) = &args.keystore {
             let bytes = std::fs::read(keystore)?;
@@ -5632,6 +6109,7 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         }
         bail!("--show-secret-var requires --keystore");
     }
+    let apk = apk.context("--apk or --file is required")?;
     let info = fdroidserver_apk::manifest::parse_apk(&apk)
         .with_context(|| format!("reading {}", apk.display()))?;
     let version_code = match args.version_code {
@@ -5668,6 +6146,7 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         || args.hsm_cert.is_some();
     let identity = if has_signing {
         Some(load_apk_identity(IdentityOptions {
+            alias: &args.key_alias,
             key: args.key.as_deref(),
             cert: args.cert.as_deref(),
             keystore: args.keystore.as_deref(),
@@ -5965,11 +6444,33 @@ fn first_apk(directory: &Path) -> Result<PathBuf> {
         .context("no APK output found; set Builds.output")
 }
 
-fn absolute_tool(tool: &Path) -> String {
-    tool.canonicalize()
-        .unwrap_or_else(|_| tool.to_path_buf())
-        .display()
-        .to_string()
+fn recipe_ndk(ndk: Option<&serde_yaml::Value>, ndk_paths: &BTreeMap<String, PathBuf>) -> String {
+    let identifiers: Vec<&str> = match ndk {
+        Some(serde_yaml::Value::String(value)) => vec![value.as_str()],
+        Some(serde_yaml::Value::Sequence(values)) => values
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect(),
+        _ => Vec::new(),
+    };
+    for identifier in &identifiers {
+        if let Some(path) = ndk_paths.get(*identifier) {
+            return path.display().to_string();
+        }
+    }
+    for identifier in &identifiers {
+        for (key, path) in ndk_paths {
+            if !key.ends_with("_orig") && path.file_name().is_some_and(|name| name == *identifier) {
+                return path.display().to_string();
+            }
+        }
+    }
+    match ndk {
+        None => std::env::var("ANDROID_NDK_HOME")
+            .or_else(|_| std::env::var("ANDROID_NDK"))
+            .unwrap_or_default(),
+        Some(_) => String::new(),
+    }
 }
 
 fn run_script(
@@ -6099,42 +6600,51 @@ fn create_repo_key() -> Result<()> {
     Ok(())
 }
 
-fn skeleton_metadata(report: &ApkReport) -> String {
-    let value = serde_yaml::Value::Mapping({
-        let mut map = serde_yaml::Mapping::new();
-        let mut set = |key: &str, value: serde_yaml::Value| {
-            map.insert(serde_yaml::Value::String(key.to_owned()), value);
-        };
-        set(
-            "Categories",
-            serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(
-                "Uncategorized".to_owned(),
-            )]),
-        );
-        set("License", serde_yaml::Value::String("Unknown".to_owned()));
-        set(
+fn skeleton_metadata(report: &ApkReport) -> Result<String> {
+    let name = report
+        .app_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&report.package_name);
+    if let Ok(template) = std::fs::read_to_string("template.yml") {
+        let named = Regex::new(r#"(?im)^((?:Auto)?Name|Summary):[ '"]*$"#)?;
+        let mut text = named
+            .replace_all(&template, format!("${{1}} {name}"))
+            .into_owned();
+        let string_fields = [
+            "AuthorEmail",
+            "AuthorName",
+            "AuthorPhone",
+            "AuthorWebSite",
+            "AutoName",
+            "Bitcoin",
+            "Changelog",
+            "Donate",
+            "IssueTracker",
+            "Liberapay",
+            "License",
+            "Litecoin",
             "Name",
-            serde_yaml::Value::String(report.package_name.clone()),
-        );
-        set(
+            "OpenCollective",
+            "Repo",
+            "RepoType",
+            "SourceCode",
             "Summary",
-            serde_yaml::Value::String(format!("Imported {}", report.package_name)),
-        );
-        set(
-            "Description",
-            serde_yaml::Value::String("TODO: describe this application.\n".to_owned()),
-        );
-        set(
-            "CurrentVersion",
-            serde_yaml::Value::String(report.version_name.clone()),
-        );
-        set(
-            "CurrentVersionCode",
-            serde_yaml::Value::Number(report.version_code.into()),
-        );
-        map
-    });
-    canonical_metadata(&serde_yaml::to_string(&value).unwrap_or_default()).unwrap_or_default()
+            "UpdateCheckMode",
+            "Video",
+            "WebSite",
+        ];
+        let empty = Regex::new(&format!(r"(?m)^({}):\s*$", string_fields.join("|")))?;
+        text = empty.replace_all(&text, "${1}: ''").into_owned();
+        return Ok(text);
+    }
+    let category = std::env::current_dir()?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(format!(
+        "AuthorName: ''\nCategories:\n- {category}\nCurrentVersionCode: 2147483647\nIssueTracker: ''\nName: {name}\nSourceCode: ''\nSummary: ''\nWebSite: ''\n"
+    ))
 }
 
 async fn update(args: UpdateArgs) -> Result<()> {
@@ -6167,7 +6677,7 @@ async fn update(args: UpdateArgs) -> Result<()> {
         .unwrap_or_default();
     let timestamp = args.timestamp.unwrap_or_else(now_millis);
 
-    let verifier = CommandApkVerifier::new(args.aapt2, args.apksigner, Duration::from_secs(60));
+    let verifier = NativeApkVerifier::new(Duration::from_secs(60));
     let mut apks = Vec::new();
     for entry in
         std::fs::read_dir(&args.repo).with_context(|| format!("reading {}", args.repo.display()))?
@@ -6182,19 +6692,20 @@ async fn update(args: UpdateArgs) -> Result<()> {
         bail!("no APKs found in {}", args.repo.display());
     }
 
-    let mut reports: Vec<(PathBuf, ApkReport, i64)> = Vec::new();
+    let previous_added = previous_added_dates(&args.repo);
+    let mut reports: Vec<(PathBuf, ApkReport)> = Vec::new();
     for path in apks {
         let report = verifier
             .verify(&path)
             .await
             .with_context(|| format!("verifying {}", path.display()))?;
-        let modified = modified_millis(&path)?;
-        reports.push((path, report, modified));
+        reports.push((path, report));
     }
 
     let mut apps: BTreeMap<String, SourceApplication> = BTreeMap::new();
     let mut categories = BTreeSet::new();
-    for (mut path, report, mut modified) in reports {
+    let mut suggested_codes: BTreeMap<String, i64> = BTreeMap::new();
+    for (mut path, report) in reports {
         if args.rename_apks {
             let desired = format!("{}_{}.apk", report.package_name, report.version_code);
             if path.file_name().and_then(|name| name.to_str()) != Some(desired.as_str()) {
@@ -6203,7 +6714,6 @@ async fn update(args: UpdateArgs) -> Result<()> {
                     std::fs::rename(&path, &destination)
                         .with_context(|| format!("renaming {}", path.display()))?;
                     path = destination;
-                    modified = modified_millis(&path)?;
                 }
             }
         }
@@ -6214,7 +6724,7 @@ async fn update(args: UpdateArgs) -> Result<()> {
             continue;
         }
         if metadata_path.is_none() && args.create_metadata {
-            let skeleton = skeleton_metadata(&report);
+            let skeleton = skeleton_metadata(&report)?;
             let path = args.metadata.join(format!("{}.yml", report.package_name));
             std::fs::create_dir_all(&args.metadata)?;
             write_metadata_atomically(&path, &skeleton)?;
@@ -6232,6 +6742,11 @@ async fn update(args: UpdateArgs) -> Result<()> {
             categories.insert(category.clone());
         }
         let sha256 = file_sha256(&path)?;
+        let added = match previous_added.get(&sha256) {
+            Some(added) => *added,
+            None if args.use_date_from_apk => modified_millis(&path)?,
+            None => now_millis(),
+        };
         let release = SourceRelease {
             version_code: report.version_code,
             version_name: report.version_name.clone(),
@@ -6239,8 +6754,15 @@ async fn update(args: UpdateArgs) -> Result<()> {
             target_sdk: report.target_sdk,
             max_sdk: report.max_sdk,
             signer_sha256: report.signer_sha256.clone(),
-            channels: vec!["stable".to_owned()],
-            created_millis: modified,
+            channels: if metadata
+                .current_version_code
+                .is_some_and(|current| report.version_code > current)
+            {
+                vec!["Beta".to_owned()]
+            } else {
+                vec!["stable".to_owned()]
+            },
+            created_millis: added,
             apk_sha256: sha256,
             apk_size_bytes: i64::try_from(std::fs::metadata(&path)?.len()).unwrap_or(i64::MAX),
             permissions: report
@@ -6261,21 +6783,28 @@ async fn update(args: UpdateArgs) -> Result<()> {
                 .collect(),
             features: report.features.clone(),
             native_code: report.native_code.clone(),
+            legacy_sig: Some(fdroidserver_index::legacy_sig(&report.signer_certificate)),
         };
         let app = apps
             .entry(report.package_name.clone())
             .or_insert_with(|| SourceApplication {
                 package_name: report.package_name.clone(),
-                added_millis: modified,
-                last_updated_millis: modified,
-                license: metadata.license.clone(),
-                source_code: metadata.source_code.clone(),
-                issue_tracker: metadata.issue_tracker.clone(),
-                website: metadata.website.clone(),
-                changelog: metadata.changelog.clone(),
-                author_name: metadata.author_name.clone(),
-                author_email: metadata.author_email.clone(),
-                author_website: metadata.author_website.clone(),
+                added_millis: added,
+                last_updated_millis: added,
+                license: Some(
+                    metadata
+                        .license
+                        .clone()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| "Unknown".to_owned()),
+                ),
+                source_code: non_empty(metadata.source_code.clone()),
+                issue_tracker: non_empty(metadata.issue_tracker.clone()),
+                website: non_empty(metadata.website.clone()),
+                changelog: non_empty(metadata.changelog.clone()),
+                author_name: non_empty(metadata.author_name.clone()),
+                author_email: non_empty(metadata.author_email.clone()),
+                author_website: non_empty(metadata.author_website.clone()),
                 donate_urls: metadata.donate.into_vec(),
                 preferred_signer_sha256: Some(report.signer_sha256.clone()),
                 localizations: vec![SourceLocalization {
@@ -6283,19 +6812,64 @@ async fn update(args: UpdateArgs) -> Result<()> {
                     name: metadata
                         .name
                         .clone()
+                        .filter(|value| !value.trim().is_empty())
                         .unwrap_or_else(|| report.package_name.clone()),
-                    summary: metadata.summary.clone().unwrap_or_default(),
-                    description: metadata.description.clone().unwrap_or_default(),
+                    summary: metadata
+                        .summary
+                        .clone()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_default(),
+                    description: metadata
+                        .description
+                        .clone()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_default(),
                 }],
                 categories: metadata.categories.clone(),
                 assets: Vec::new(),
                 releases: Vec::new(),
             });
-        app.added_millis = app.added_millis.min(modified);
-        app.last_updated_millis = app.last_updated_millis.max(modified);
+        if let Some(code) = metadata.current_version_code {
+            suggested_codes.insert(report.package_name.clone(), code);
+        }
+        app.added_millis = app.added_millis.min(added);
+        app.last_updated_millis = app.last_updated_millis.max(added);
         app.releases.push(release);
     }
 
+    let repo_icon = config
+        .repo_icon
+        .clone()
+        .unwrap_or_else(|| "icon.png".to_owned());
+    let icon_name = Path::new(&repo_icon)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("icon.png")
+        .to_owned();
+    let icon_dir = args.repo.join("icons");
+    std::fs::create_dir_all(&icon_dir)?;
+    let icon_path = icon_dir.join(&icon_name);
+    if Path::new(&repo_icon).exists() {
+        if Path::new(&repo_icon) != icon_path {
+            std::fs::copy(&repo_icon, &icon_path)
+                .with_context(|| format!("copying {repo_icon}"))?;
+        }
+    } else {
+        eprintln!("repo_icon \"{repo_icon}\" does not exist, generating placeholder.");
+        let code = qrcode::QrCode::new(address.as_bytes())
+            .map_err(|error| anyhow::anyhow!("generating repo icon: {error}"))?;
+        let image = code.render::<image::Luma<u8>>().build();
+        image
+            .save(&icon_path)
+            .with_context(|| format!("writing {}", icon_path.display()))?;
+    }
+    let icon_file = fdroidserver_index::FileEntry::new(
+        format!("/icons/{icon_name}"),
+        sha256_hex(&std::fs::read(&icon_path)?),
+        i64::try_from(std::fs::metadata(&icon_path)?.len()).unwrap_or(i64::MAX),
+    );
+
+    let category_config = read_categories_config()?;
     let primary_address = address.trim().trim_end_matches('/').to_owned();
     let source = SourceRepository {
         name,
@@ -6319,19 +6893,28 @@ async fn update(args: UpdateArgs) -> Result<()> {
         timestamp,
         categories: categories
             .into_iter()
-            .map(|key| SourceCategory {
-                name: key.clone(),
-                key,
-                description: String::new(),
+            .map(|key| {
+                let (name, description) = category_config
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| (key.clone(), String::new()));
+                SourceCategory {
+                    name,
+                    key,
+                    description,
+                }
             })
             .collect(),
-        channels: vec![SourceChannel {
-            key: "stable".to_owned(),
-            name: "Stable".to_owned(),
-        }],
+        channels: Vec::new(),
         applications: apps.into_values().collect(),
     };
-    let spec = build_repository_spec(&source)?;
+    let mut spec = build_repository_spec(&source)?;
+    spec.icon.insert("en-US".to_owned(), icon_file);
+    for package in &mut spec.packages {
+        if let Some(code) = suggested_codes.get(&package.package_name) {
+            package.metadata.suggested_version_code = Some(*code);
+        }
+    }
     let index = fdroidserver_index::build_index(spec)?;
     let issues = fdroidserver_index::validate(&index);
     if !issues.is_empty() {
@@ -6340,9 +6923,11 @@ async fn update(args: UpdateArgs) -> Result<()> {
     let index_bytes = serialize_index(&index)?;
     let v1 = index.to_v1();
     let v1_bytes = serialize_index_v1(&v1)?;
-    let entry = entry_for(&index_bytes, timestamp, index.packages.len());
-    let entry_bytes = serialize_entry(&entry)?;
     std::fs::write(args.repo.join("index-v2.json"), &index_bytes)?;
+    write_index_snapshot(&args.repo, timestamp, &index_bytes)?;
+    let mut entry = entry_for(&index_bytes, timestamp, index.packages.len());
+    entry.diffs = incremental_diffs(&args.repo, timestamp, &index_bytes, args.pretty)?;
+    let entry_bytes = serialize_entry(&entry)?;
     std::fs::write(args.repo.join("index-v1.json"), &v1_bytes)?;
     std::fs::write(args.repo.join("entry.json"), &entry_bytes)?;
 
@@ -6358,6 +6943,150 @@ async fn update(args: UpdateArgs) -> Result<()> {
     Ok(())
 }
 
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
+fn read_categories_config() -> Result<BTreeMap<String, (String, String)>> {
+    let path = Path::new("config/categories.yml");
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let value: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(path)?)
+        .context("parsing config/categories.yml")?;
+    let mut categories = BTreeMap::new();
+    if let Some(mapping) = value.as_mapping() {
+        for (key, entry) in mapping {
+            let Some(key) = key.as_str() else {
+                continue;
+            };
+            let name = entry
+                .get("name")
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or(key)
+                .to_owned();
+            let description = entry
+                .get("description")
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            categories.insert(key.to_owned(), (name, description));
+        }
+    }
+    Ok(categories)
+}
+
+fn write_index_snapshot(repo: &Path, timestamp: i64, index_bytes: &[u8]) -> Result<()> {
+    std::fs::create_dir_all("tmp")?;
+    let prefix = format!("{}_", repo.to_string_lossy());
+    let path = Path::new("tmp").join(format!("{prefix}{timestamp}.json"));
+    std::fs::write(&path, index_bytes)?;
+    let mut snapshots: Vec<PathBuf> = std::fs::read_dir("tmp")?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
+        })
+        .collect();
+    snapshots.sort();
+    while snapshots.len() > 11 {
+        std::fs::remove_file(snapshots.remove(0))?;
+    }
+    Ok(())
+}
+
+fn incremental_diffs(
+    repo: &Path,
+    timestamp: i64,
+    index_bytes: &[u8],
+    pretty: bool,
+) -> Result<BTreeMap<String, fdroidserver_index::EntryFile>> {
+    let prefix = format!("{}_", repo.to_string_lossy());
+    let current = Path::new("tmp").join(format!("{prefix}{timestamp}.json"));
+    let mut snapshots: Vec<PathBuf> = std::fs::read_dir("tmp")?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
+        })
+        .collect();
+    snapshots.sort();
+    snapshots.retain(|path| path != &current);
+    while snapshots.len() > 10 {
+        snapshots.remove(0);
+    }
+    let diff_dir = repo.join("diff");
+    if diff_dir.is_dir() {
+        for entry in std::fs::read_dir(&diff_dir)? {
+            let path = entry?.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                std::fs::remove_file(path)?;
+            }
+        }
+    }
+    let new: serde_json::Value = serde_json::from_slice(index_bytes)?;
+    let mut diffs = BTreeMap::new();
+    for snapshot in snapshots {
+        let old: serde_json::Value = match std::fs::read(&snapshot)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        {
+            Some(value) => value,
+            None => continue,
+        };
+        let old_timestamp = old["repo"]["timestamp"].as_i64().unwrap_or_default();
+        let patch = fdroidserver_index::diff(&old, &new);
+        let bytes = if pretty {
+            serde_json::to_vec_pretty(&patch)?
+        } else {
+            serde_json::to_vec(&patch)?
+        };
+        std::fs::create_dir_all(&diff_dir)?;
+        std::fs::write(diff_dir.join(format!("{old_timestamp}.json")), &bytes)?;
+        let num_packages = patch
+            .get("packages")
+            .and_then(|packages| {
+                packages
+                    .as_object()
+                    .map(serde_json::Map::len)
+                    .or_else(|| packages.as_array().map(Vec::len))
+            })
+            .unwrap_or_default();
+        diffs.insert(
+            old_timestamp.to_string(),
+            fdroidserver_index::EntryFile {
+                name: format!("/diff/{old_timestamp}.json"),
+                sha256: sha256_hex(&bytes),
+                size: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+                num_packages: i64::try_from(num_packages).unwrap_or(i64::MAX),
+            },
+        );
+    }
+    Ok(diffs)
+}
+
+fn previous_added_dates(repo: &Path) -> BTreeMap<String, i64> {
+    let Ok(bytes) = std::fs::read(repo.join("index-v2.json")) else {
+        return BTreeMap::new();
+    };
+    let Ok(index) = serde_json::from_slice::<fdroidserver_index::IndexV2>(&bytes) else {
+        return BTreeMap::new();
+    };
+    index
+        .packages
+        .values()
+        .flat_map(|package| &package.versions)
+        .map(|(hash, version)| (hash.clone(), version.added))
+        .collect()
+}
+
 fn find_metadata(directory: &Path, package: &str) -> Result<Option<PathBuf>> {
     for extension in ["yml", "yaml"] {
         let path = directory.join(format!("{package}.{extension}"));
@@ -6369,8 +7098,9 @@ fn find_metadata(directory: &Path, package: &str) -> Result<Option<PathBuf>> {
 }
 
 fn modified_millis(path: &Path) -> Result<i64> {
+    // fdroidserver converts file mtimes through a second-resolution datetime.
     let modified = std::fs::metadata(path)?.modified()?;
-    Ok(millis(modified))
+    Ok(millis(modified) / 1000 * 1000)
 }
 
 fn millis(time: SystemTime) -> i64 {
@@ -6383,7 +7113,8 @@ fn millis(time: SystemTime) -> i64 {
 }
 
 fn now_millis() -> i64 {
-    millis(SystemTime::now())
+    // fdroidserver derives the repo timestamp from a second-resolution datetime.
+    millis(SystemTime::now()) / 1000 * 1000
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

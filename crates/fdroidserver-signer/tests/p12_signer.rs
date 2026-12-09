@@ -18,12 +18,13 @@ fn stop(mut child: Child) {
 
 #[test]
 fn signer_loads_pkcs12_and_signs_entry_jar_in_rust() {
-    let (Some(keystore), Some(storepass), Some(jarsigner)) = (
+    let (Some(keystore), Some(storepass), Some(alias), Some(jarsigner)) = (
         env("FDROIDSERVER_TEST_KEYSTORE"),
         env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
         env("FDROIDSERVER_TEST_JARSIGNER"),
     ) else {
-        eprintln!("skipping: PKCS#12 or jarsigner env is not set");
+        eprintln!("skipping: PKCS#12, alias or jarsigner env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -32,7 +33,7 @@ fn signer_loads_pkcs12_and_signs_entry_jar_in_rust() {
         .env("FDROIDSERVER_SIGNER_SOCKET", &socket)
         .env("FDROIDSERVER_REPO_KEYSTORE", &keystore)
         .env("FDROIDSERVER_REPO_STOREPASS", &storepass)
-        .env("FDROIDSERVER_REPO_KEY_ALIAS", "p12test")
+        .env("FDROIDSERVER_REPO_KEY_ALIAS", alias)
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);

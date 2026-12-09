@@ -8,11 +8,7 @@ fn env(key: &str) -> Option<String> {
 
 #[test]
 fn search_finds_packages_by_name_summary_and_package() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -36,10 +32,6 @@ fn search_finds_packages_by_name_summary_and_package() {
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();

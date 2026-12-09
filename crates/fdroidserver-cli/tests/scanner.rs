@@ -190,3 +190,26 @@ fn scanner_matches_expanded_signature_database() {
         "{stdout}"
     );
 }
+
+#[test]
+fn scanner_detects_extra_apk_signing_blocks() {
+    let Some(apk) = std::env::var_os("FDROIDSERVER_TEST_APK") else {
+        eprintln!("skipping: FDROIDSERVER_TEST_APK is not set");
+        return;
+    };
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["scanner", "--apk", apk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("NonFreeAssets: Dependency metadata"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("scanner: 1 finding(s)"), "{stdout}");
+}

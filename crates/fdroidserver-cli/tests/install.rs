@@ -77,11 +77,7 @@ fn spawn_mock(version_code: i64) -> (u16, mpsc::Receiver<Vec<String>>) {
 
 #[test]
 fn install_uses_native_adb_and_checks_version_code() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
@@ -98,10 +94,6 @@ fn install_uses_native_adb_and_checks_version_code() {
             repo.to_str().unwrap(),
             "--adb-server",
             &format!("127.0.0.1:{port}"),
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();
@@ -136,10 +128,6 @@ fn install_uses_native_adb_and_checks_version_code() {
             repo.to_str().unwrap(),
             "--adb-server",
             &format!("127.0.0.1:{port}"),
-            "--aapt2",
-            &aapt2,
-            "--apksigner",
-            &apksigner,
         ])
         .output()
         .unwrap();

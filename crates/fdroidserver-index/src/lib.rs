@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 pub const INDEX_FILE_NAME: &str = "/index-v2.json";
 pub const ENTRY_FILE_NAME: &str = "entry.json";
 /// Value used by fdroidserver's `METADATA_VERSION` at the time of this design.
-pub const METADATA_VERSION: i64 = 30_000;
+pub const METADATA_VERSION: i64 = 20_002;
 pub const STABLE_CHANNEL: &str = "stable";
 
 pub type LocalizedText = BTreeMap<String, String>;
@@ -62,42 +62,22 @@ pub struct PackageV2 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MetadataV2 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<LocalizedText>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<LocalizedText>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<LocalizedText>,
     pub added: i64,
-    pub last_updated: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changelog: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_tracker: Option<String>,
+    pub last_updated: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_tracker: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preferred_signer: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub categories: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_email: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_website: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author_phone: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub donate: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<LocalizedFile>,
+    pub website: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature_graphic: Option<LocalizedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,9 +85,32 @@ pub struct MetadataV2 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tv_banner: Option<LocalizedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<Screenshots>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_website: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub donate: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<LocalizedText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screenshots: Option<Screenshots>,
+    pub icon: Option<LocalizedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_signer: Option<String>,
+    /// Metadata `CurrentVersionCode`, used by the legacy index-v1 output.
+    #[serde(skip)]
+    pub suggested_version_code: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -144,22 +147,25 @@ pub struct PackageVersionV2 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestV2 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nativecode: Vec<String>,
     pub version_name: String,
-    pub version_code: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uses_sdk: Option<UsesSdkV2>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sdk_version: Option<i32>,
+    pub version_code: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<FeatureV2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses_sdk: Option<UsesSdkV2>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<SignerV2>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_permission: Vec<PermissionV2>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uses_permission_sdk_23: Vec<PermissionV2>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub nativecode: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub features: Vec<FeatureV2>,
+    /// Legacy `sig` value from fdroidserver: md5(hex(certificate DER)).
+    #[serde(skip)]
+    pub legacy_sig: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -362,12 +368,6 @@ pub fn build_index(spec: RepositorySpec) -> Result<IndexV2, IndexError> {
             },
         );
     }
-    if packages.is_empty() {
-        return Err(IndexError::InvalidRepository(
-            "repository has no packages".to_owned(),
-        ));
-    }
-
     Ok(IndexV2 {
         repo: RepoV2 {
             name: spec.name,
@@ -386,6 +386,13 @@ pub fn build_index(spec: RepositorySpec) -> Result<IndexV2, IndexError> {
 
 pub fn serialize_index(index: &IndexV2) -> Result<Vec<u8>, IndexError> {
     Ok(serde_json::to_vec_pretty(index)?)
+}
+
+/// fdroidserver's legacy `sig`: `md5(hexlify(certificate_der))`.
+pub fn legacy_sig(cert_der: &[u8]) -> String {
+    use md5::{Digest, Md5};
+    let hex: String = cert_der.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{:x}", Md5::digest(hex.as_bytes()))
 }
 
 pub fn entry_for(index_bytes: &[u8], timestamp: i64, num_packages: usize) -> Entry {
@@ -484,9 +491,6 @@ pub fn validate(index: &IndexV2) -> Vec<ValidationIssue> {
     }
     if index.repo.timestamp <= 0 {
         issues.push(issue("repo.timestamp", "must be positive"));
-    }
-    if index.packages.is_empty() {
-        issues.push(issue("packages", "must contain at least one package"));
     }
 
     for (package_name, package) in &index.packages {
@@ -871,11 +875,14 @@ pub struct RequestsV1 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppV1 {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
     pub suggested_version_code: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_code: Option<String>,
@@ -883,6 +890,7 @@ pub struct AppV1 {
     pub issue_tracker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub added: i64,
     pub package_name: String,
@@ -950,17 +958,23 @@ impl IndexV2 {
                     })
                     .unwrap_or_default()
             };
-            let suggested = package
-                .versions
-                .values()
-                .map(|version| version.manifest.version_code)
-                .max()
-                .unwrap_or_default();
+            let suggested = package.metadata.suggested_version_code.unwrap_or_else(|| {
+                package
+                    .versions
+                    .values()
+                    .map(|version| version.manifest.version_code)
+                    .max()
+                    .unwrap_or_default()
+            });
             apps.push(AppV1 {
                 categories: package.metadata.categories.clone(),
                 suggested_version_code: suggested.to_string(),
                 description: localized(&package.metadata.description),
-                license: package.metadata.license.clone(),
+                license: package
+                    .metadata
+                    .license
+                    .clone()
+                    .or_else(|| Some("Unknown".to_owned())),
                 name: localized(&package.metadata.name),
                 source_code: package.metadata.source_code.clone(),
                 issue_tracker: package.metadata.issue_tracker.clone(),
@@ -992,7 +1006,7 @@ impl IndexV2 {
                     max_sdk_version: version.manifest.max_sdk_version,
                     nativecode: version.manifest.nativecode.clone(),
                     package_name: package_name.clone(),
-                    sig: None,
+                    sig: version.manifest.legacy_sig.clone(),
                     signer: version
                         .manifest
                         .signer
@@ -1015,7 +1029,7 @@ impl IndexV2 {
                     version_name: version.manifest.version_name.clone(),
                 })
                 .collect();
-            versions.sort_by_key(|version| version.version_code);
+            versions.sort_by_key(|version| std::cmp::Reverse(version.version_code));
             packages.insert(package_name.clone(), versions);
         }
         IndexV1 {
@@ -1023,7 +1037,13 @@ impl IndexV2 {
                 timestamp: self.repo.timestamp,
                 version: METADATA_VERSION_V1,
                 name,
-                icon: None,
+                icon: self
+                    .repo
+                    .icon
+                    .values()
+                    .next()
+                    .and_then(|file| file.name.rsplit('/').next())
+                    .map(str::to_owned),
                 address: self.repo.address.clone(),
                 description,
                 mirrors: self

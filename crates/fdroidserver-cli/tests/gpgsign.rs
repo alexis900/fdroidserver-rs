@@ -35,7 +35,7 @@ fn generate_key(home: &Path) {
     assert!(status.success());
 }
 
-fn build_repo(dir: &Path, apk: &str, aapt2: &str, apksigner: &str) -> PathBuf {
+fn build_repo(dir: &Path, apk: &str) -> PathBuf {
     let repo = dir.join("repo");
     let metadata = dir.join("metadata");
     std::fs::create_dir_all(&repo).unwrap();
@@ -55,10 +55,6 @@ fn build_repo(dir: &Path, apk: &str, aapt2: &str, apksigner: &str) -> PathBuf {
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
-            "--aapt2",
-            aapt2,
-            "--apksigner",
-            apksigner,
         ])
         .output()
         .unwrap();
@@ -123,16 +119,12 @@ fn gpgsign_signs_published_indexes_and_skips_existing() {
         eprintln!("skipping: gpg is not installed");
         return;
     }
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let repo = build_repo(dir.path(), &apk, &aapt2, &apksigner);
+    let repo = build_repo(dir.path(), &apk);
     let home = dir.path().join("gnupg");
     generate_key(&home);
 
@@ -144,7 +136,7 @@ fn gpgsign_signs_published_indexes_and_skips_existing() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("signed 4"), "{stdout}");
+    assert!(stdout.contains("signed 5"), "{stdout}");
     assert!(stdout.contains("skipped 0"), "{stdout}");
 
     let signed = [
@@ -159,7 +151,7 @@ fn gpgsign_signs_published_indexes_and_skips_existing() {
         verify(&home, &signature, &repo.join(name));
     }
     assert!(!repo.join("entry.jar.asc").exists());
-    assert!(!repo.join("io.alexis900.neolists_33.apk.asc").exists());
+    assert!(repo.join("io.alexis900.neolists_33.apk.asc").is_file());
 
     let before: Vec<Vec<u8>> = signed
         .iter()
@@ -169,7 +161,7 @@ fn gpgsign_signs_published_indexes_and_skips_existing() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("signed 0"), "{stdout}");
-    assert!(stdout.contains("skipped 4"), "{stdout}");
+    assert!(stdout.contains("skipped 5"), "{stdout}");
     let after: Vec<Vec<u8>> = signed
         .iter()
         .map(|name| std::fs::read(repo.join(format!("{name}.asc"))).unwrap())
@@ -180,7 +172,7 @@ fn gpgsign_signs_published_indexes_and_skips_existing() {
     std::fs::write(repo.join("index-v2.json"), b"{\"repo\":{}}\n").unwrap();
     let output = gpgsign(&repo, &home, &[]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("skipped 4"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("skipped 5"));
     let output = gpgsign(&repo, &home, &["--force"]);
     assert!(
         output.status.success(),

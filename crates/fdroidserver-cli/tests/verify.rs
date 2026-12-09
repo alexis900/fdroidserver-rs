@@ -6,7 +6,7 @@ fn env(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-fn prepare(dir: &std::path::Path, apk: &str, aapt2: &str, apksigner: &str) -> std::path::PathBuf {
+fn prepare(dir: &std::path::Path, apk: &str) -> std::path::PathBuf {
     let repo = dir.join("repo");
     let metadata = dir.join("metadata");
     std::fs::create_dir_all(&repo).unwrap();
@@ -26,10 +26,6 @@ fn prepare(dir: &std::path::Path, apk: &str, aapt2: &str, apksigner: &str) -> st
             metadata.to_str().unwrap(),
             "--address",
             "https://example.org/fdroid/repo",
-            "--aapt2",
-            aapt2,
-            "--apksigner",
-            apksigner,
         ])
         .output()
         .unwrap();
@@ -56,16 +52,12 @@ fn prepare(dir: &std::path::Path, apk: &str, aapt2: &str, apksigner: &str) -> st
 
 #[test]
 fn verify_checks_files_hashes_and_entry_jar() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let repo = prepare(dir.path(), &apk, &aapt2, &apksigner);
+    let repo = prepare(dir.path(), &apk);
 
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args(["verify", "--repo", repo.to_str().unwrap()])
@@ -106,16 +98,12 @@ fn verify_checks_files_hashes_and_entry_jar() {
 
 #[test]
 fn verify_outputs_json() {
-    let (Some(apk), Some(aapt2), Some(apksigner)) = (
-        env("FDROIDSERVER_TEST_APK"),
-        env("FDROIDSERVER_AAPT2"),
-        env("FDROIDSERVER_APKSIGNER"),
-    ) else {
+    let Some(apk) = env("FDROIDSERVER_TEST_APK") else {
         eprintln!("skipping: APK or Android build-tools env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let repo = prepare(dir.path(), &apk, &aapt2, &apksigner);
+    let repo = prepare(dir.path(), &apk);
     let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
         .args(["verify", "--repo", repo.to_str().unwrap(), "--output-json"])
         .output()
