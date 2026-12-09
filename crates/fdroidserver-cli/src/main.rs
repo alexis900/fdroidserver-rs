@@ -3533,6 +3533,46 @@ async fn mirror_section(
     let mut stats = MirrorStats::default();
     let mut failures = Vec::new();
     let mut extra_files: Vec<String> = Vec::new();
+    if let Some(bytes) = &index_v1
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes)
+        && let Some(apps) = value.get("apps").and_then(serde_json::Value::as_array)
+    {
+        for icon in apps
+            .iter()
+            .filter_map(|app| app.get("icon").and_then(serde_json::Value::as_str))
+        {
+            if !icon.is_empty() && !icon.contains('/') && icon != "." && icon != ".." {
+                extra_files.push(format!("icons/{icon}"));
+                let relative = format!("icons/{icon}");
+                let destination = repo.join(&relative);
+                if let Some(parent) = destination.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let bytes = fetch_optional(client, &format!("{base}/{relative}")).await?;
+                if let Some(bytes) = bytes {
+                    tokio::fs::write(&destination, bytes)
+                        .await
+                        .with_context(|| format!("writing {}", destination.display()))?;
+                    stats.verified += 1;
+                }
+                for density in [120, 160, 240, 320, 480, 640] {
+                    let relative = format!("icons-{density}/{icon}");
+                    let destination = repo.join(&relative);
+                    if let Some(parent) = destination.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    if let Some(bytes) =
+                        fetch_optional(client, &format!("{base}/{relative}")).await?
+                    {
+                        tokio::fs::write(&destination, bytes)
+                            .await
+                            .with_context(|| format!("writing {}", destination.display()))?;
+                        stats.verified += 1;
+                    }
+                }
+            }
+        }
+    }
     for (package, metadata) in &index.packages {
         for version in metadata.versions.values() {
             let files = std::iter::once(&version.file).chain(

@@ -1441,3 +1441,146 @@ fn lint_output_matches_upstream() {
     );
     assert!(!upstream_output.status.success());
 }
+
+fn static_server(root: PathBuf) -> u16 {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/")
+                .trim_start_matches('/');
+            let candidate = root.join(path);
+            match std::fs::read(&candidate) {
+                Ok(bytes) => {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = stream.write_all(&bytes);
+                }
+                Err(_) => {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        }
+    });
+    port
+}
+
+#[test]
+fn mirror_downloads_the_same_payload_as_upstream() {
+    let (Some(fdroid), Some(apk), Some(keystore), Some(storepass), Some(alias)) = (
+        env("FDROID"),
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+    ) else {
+        eprintln!("skipping: set FDROID and the APK/keystore fixtures");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed");
+    std::fs::create_dir_all(seed.join("repo")).unwrap();
+    std::fs::create_dir_all(seed.join("metadata")).unwrap();
+    std::fs::create_dir_all(seed.join("icons")).unwrap();
+    std::fs::copy(&apk, seed.join("repo/a.apk")).unwrap();
+    std::fs::write(
+        seed.join("metadata/io.alexis900.neolists.yml"),
+        "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    std::fs::write(seed.join("icons/icon.png"), REPO_ICON).unwrap();
+    std::fs::write(
+        seed.join("config.yml"),
+        "repo_url: https://example.org/fdroid/repo\nrepo_name: Test\nrepo_description: Test\n",
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args([
+            "update",
+            "--nosign",
+            "--rename-apks",
+            "--address",
+            "https://example.org/fdroid/repo",
+        ])
+        .current_dir(&seed);
+    run(&mut command, "seed update");
+    let index_path = seed.join("repo/index-v1.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+    index["apps"][0]["icon"] = serde_json::Value::String("icon.png".to_owned());
+    std::fs::write(&index_path, serde_json::to_vec_pretty(&index).unwrap()).unwrap();
+    std::fs::create_dir_all(seed.join("repo/icons")).unwrap();
+    std::fs::create_dir_all(seed.join("repo/icons-160")).unwrap();
+    std::fs::write(seed.join("repo/icons/icon.png"), REPO_ICON).unwrap();
+    std::fs::write(seed.join("repo/icons-160/icon.png"), REPO_ICON).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args([
+            "signindex",
+            "--repo",
+            "repo",
+            "--keystore",
+            &keystore,
+            "--storepass",
+            &storepass,
+            "--key-alias",
+            &alias,
+        ])
+        .current_dir(&seed);
+    run(&mut command, "seed signindex");
+
+    let port = static_server(seed.clone());
+    let base = format!("http://127.0.0.1:{port}");
+    let upstream_dir = dir.path().join("up");
+    let ours_dir = dir.path().join("rs");
+    let mut command = Command::new(&fdroid);
+    command
+        .args([
+            "mirror",
+            &base,
+            "--output-dir",
+            upstream_dir.to_str().unwrap(),
+        ])
+        .current_dir(dir.path())
+        .env("LC_ALL", "C");
+    run(&mut command, "upstream mirror");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args(["mirror", &base, "--output-dir", ours_dir.to_str().unwrap()])
+        .current_dir(dir.path());
+    run(&mut command, "fdroidserver-rs mirror");
+
+    let payload = |root: &Path| {
+        tree_hashes(root)
+            .into_iter()
+            .filter(|(name, _)| {
+                let base = name.trim_start_matches("repo/");
+                !(base.starts_with("index")
+                    || base.starts_with("entry")
+                    || base.starts_with("status/")
+                    || base == "status")
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(payload(&upstream_dir), payload(&ours_dir));
+    assert!(
+        payload(&ours_dir)
+            .keys()
+            .any(|name| name.ends_with("icons/icon.png"))
+    );
+}
