@@ -537,6 +537,20 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
+The Rust-purity boundary runs in CI and can be executed locally:
+
+```sh
+cargo run -p purity-check -- --root .
+```
+
+It fails when production `crates/*/src` code invokes a Java/Android SDK tool
+(`java`, `javac`, `keytool`, `jarsigner`, `apksigner`, `aapt2`, Gradle, C/C++
+toolchains, Python) or when a `.py` file exists. External runtime tools
+explicitly out of scope (`git`, `rsync`, `gpg`, `sh`, bubblewrap) are allowed.
+Temporary Java-tool fallbacks are listed with a reason in
+`purity-allowlist.txt`; `keytool_fingerprint` now extracts the certificate
+natively from the JAR's CMS block and no longer executes `keytool`.
+
 Real-signature and oracle tests are skipped unless configured:
 
 ```sh
@@ -589,6 +603,7 @@ cargo test --workspace
 | Full fdroidserver CLI parity | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
+| Rust-purity CI boundary (`purity-check`) | Implemented |
 
 | External tools (`git`, `rsync`, `gpg`, Android SDK) | Explicitly out of scope for the Rust runtime |
 

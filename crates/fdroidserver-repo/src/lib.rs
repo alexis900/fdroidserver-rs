@@ -203,42 +203,59 @@ impl JarSigner for CommandJarSigner {
     }
 }
 
-/// Reads the SHA-256 fingerprint of the single signing certificate.
-pub fn keytool_fingerprint(keytool: &Path, jar: &Path) -> Result<String, RepoError> {
-    let output = Command::new(keytool)
-        .args([
-            "-J-Duser.language=en",
-            "-J-Duser.country=US",
-            "-printcert",
-            "-jarfile",
-            jar.to_str().unwrap_or_default(),
-        ])
-        .output()
-        .map_err(|error| RepoError::Signing(error.to_string()))?;
-    if !output.status.success() {
-        return Err(RepoError::Signing(format!(
-            "keytool failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
+/// Reads the SHA-256 fingerprint of the single signing certificate in a JAR.
+///
+/// The certificate is extracted natively from the CMS/PKCS#7 signature block
+/// (`META-INF/*.RSA`, `.DSA` or `.EC`). The `_keytool` parameter is kept for
+/// API compatibility with older callers and is no longer executed.
+pub fn keytool_fingerprint(_keytool: &Path, jar: &Path) -> Result<String, RepoError> {
+    use cms::cert::CertificateChoices;
+    use cms::content_info::ContentInfo;
+    use cms::signed_data::SignedData;
+    use der::{Decode, Encode};
+
+    let file = std::fs::File::open(jar)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut certificates: Vec<Vec<u8>> = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = entry.name()?.into_owned();
+        let upper = name.to_ascii_uppercase();
+        if !upper.starts_with("META-INF/")
+            || !(upper.ends_with(".RSA") || upper.ends_with(".DSA") || upper.ends_with(".EC"))
+        {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes)?;
+        let info = ContentInfo::from_der(&bytes)
+            .map_err(|error| RepoError::Signing(format!("invalid PKCS#7: {error}")))?;
+        let signed_data = info
+            .content
+            .decode_as::<SignedData>()
+            .map_err(|error| RepoError::Signing(format!("invalid SignedData: {error}")))?;
+        if let Some(set) = signed_data.certificates {
+            for choice in set.0.as_slice() {
+                if let CertificateChoices::Certificate(certificate) = choice {
+                    certificates.push(
+                        certificate
+                            .to_der()
+                            .map_err(|error| RepoError::Signing(error.to_string()))?,
+                    );
+                }
+            }
+        }
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if stdout.matches("Certificate #").count() != 1 {
+    if certificates.len() != 1 {
         return Err(RepoError::Signing(
             "entry.jar must have exactly one certificate".to_owned(),
         ));
     }
-    stdout
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("SHA256:"))
-        .map(|value| {
-            value
-                .chars()
-                .filter(|character| character.is_ascii_hexdigit())
-                .collect::<String>()
-                .to_ascii_lowercase()
-        })
-        .filter(|value| value.len() == 64)
-        .ok_or_else(|| RepoError::Signing("entry.jar has no SHA-256 fingerprint".to_owned()))
+    let digest = sha2::Sha256::digest(&certificates[0]);
+    Ok(digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>())
 }
 
 pub fn build_repository_spec(source: &SourceRepository) -> Result<RepositorySpec, RepoError> {

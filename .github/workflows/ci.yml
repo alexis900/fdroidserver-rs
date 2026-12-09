@@ -16,5 +16,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Rust purity
+        run: cargo run -q -p purity-check -- --root .
       - name: Tests
         run: cargo test --workspace
