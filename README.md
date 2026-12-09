@@ -131,8 +131,14 @@ cloned into `build/srclibs/<name>` and exported as `SRCLIB_<NAME>`; `$$name$$`
 is substituted in commands. Existing clones are refreshed with `git fetch`
 unless `--no-refresh` is passed. Recipe steps are preceded by the source
 scanner unless `--skip-scan` is used; `--scan-binary` scans the built APK for
-known non-free signatures and fails unless `--force` is set. `--server` uses the
-local bubblewrap sandbox (there is no remote buildserver protocol);
+known non-free signatures and fails unless `--force` is set.
+
+`--server` is **not supported**: it is accepted for option-surface parity, but
+it builds in the local bubblewrap sandbox instead of talking to a remote
+buildserver. Upstream uses Paramiko SSH/SFTP plus a Vagrant VM, uploads the
+`fdroidserver` tree and runs `fdroid build --on-server` there. Implementing it
+is tracked in
+[#9](https://github.com/alexis900/fdroidserver-rs/issues/9).
 `--on-server` disables the source fetch and `--refresh-scanner` reports that
 scanner signatures are built in. (`--servergitmirror` is not an upstream build
 flag; `servergitmirrors` remains repository configuration.)
@@ -750,6 +756,7 @@ cargo test --workspace
 | `update` (`--rename-apks`, `--create-metadata`, `--delete-unknown`, `--use-date-from-apk`, empty repos, compat flags) | Implemented |
 | `publish` (sign `unsigned/` into `repo/`) | Implemented |
 | Isolated buildserver (no network, read-only root, masked home) | Implemented with bubblewrap |
+| `build --server` (remote buildserver protocol) | Not implemented, local sandbox fallback ([#9](https://github.com/alexis900/fdroidserver-rs/issues/9)) |
 | `install` (adb) | Implemented |
 | `deploy` (rsync + `servergitmirrors`) | Implemented |
 | `server` (HTTP + health) | Implemented |

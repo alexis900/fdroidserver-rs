@@ -2519,7 +2519,10 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
         None => source.clone(),
     };
     if args.server {
-        println!("build server mode: using the local bubblewrap sandbox");
+        println!(
+            "warning: --server (remote buildserver protocol) is not supported; \
+             building in the local bubblewrap sandbox (see issue #9)"
+        );
     }
     if args.refresh_scanner {
         println!("scanner signatures are built in; refresh ignored");

@@ -177,6 +177,12 @@ Builds:
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("--server (remote buildserver protocol) is not supported"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
         !source.join("env-leak.txt").exists(),
         "supervisor environment leaked into the build"
     );
