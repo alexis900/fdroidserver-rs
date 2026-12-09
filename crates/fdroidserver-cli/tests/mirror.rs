@@ -53,7 +53,7 @@ fn file_server(root: PathBuf) -> u16 {
 }
 
 fn build_repo(dir: &Path, apk: &str, aapt2: &str, apksigner: &str) -> PathBuf {
-    let repo = dir.join("source");
+    let repo = dir.join("www").join("repo");
     let metadata = dir.join("metadata");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::create_dir_all(&metadata).unwrap();
@@ -120,7 +120,7 @@ fn mirror_downloads_indexes_apks_and_verifies_hashes() {
     };
     let dir = tempfile::tempdir().unwrap();
     let source = build_repo(dir.path(), &apk, &aapt2, &apksigner);
-    let port = file_server(source.clone());
+    let port = file_server(source.parent().unwrap().to_path_buf());
     let base = format!("http://127.0.0.1:{port}");
     let output = dir.path().join("mirror");
     let result = mirror(&base, &output, &[]);
@@ -175,12 +175,13 @@ fn mirror_rejects_corrupted_apks_and_missing_indexes() {
     let dir = tempfile::tempdir().unwrap();
     let source = build_repo(dir.path(), &apk, &aapt2, &apksigner);
     let corrupted = dir.path().join("corrupted");
-    std::fs::create_dir_all(&corrupted).unwrap();
+    let corrupted_repo = corrupted.join("repo");
+    std::fs::create_dir_all(&corrupted_repo).unwrap();
     for entry in std::fs::read_dir(&source).unwrap() {
         let path = entry.unwrap().path();
-        std::fs::copy(&path, corrupted.join(path.file_name().unwrap())).unwrap();
+        std::fs::copy(&path, corrupted_repo.join(path.file_name().unwrap())).unwrap();
     }
-    let apk_path = corrupted.join("io.alexis900.neolists_33.apk");
+    let apk_path = corrupted_repo.join("io.alexis900.neolists_33.apk");
     let mut bytes = std::fs::read(&apk_path).unwrap();
     bytes.push(0);
     std::fs::write(&apk_path, bytes).unwrap();
@@ -209,4 +210,147 @@ fn mirror_rejects_corrupted_apks_and_missing_indexes() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+}
+
+fn sha256_file(path: &Path) -> String {
+    let output = Command::new("sha256sum").arg(path).output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn mirror_advanced_flags_download_archive_logs_signatures_and_sources() {
+    let (Some(apk), Some(aapt2), Some(apksigner)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: APK or Android build-tools env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = build_repo(dir.path(), &apk, &aapt2, &apksigner);
+    let source_name = "io.alexis900.neolists_33_src.tar.gz";
+    std::fs::write(repo.join(source_name), b"source tarball").unwrap();
+    std::fs::write(repo.join("io.alexis900.neolists_33.log.gz"), b"log").unwrap();
+    for name in [
+        "index-v2.json.asc",
+        "index-v1.json.asc",
+        "entry.json.asc",
+        "io.alexis900.neolists_33.apk.asc",
+        source_name_with_asc(source_name).as_str(),
+    ] {
+        std::fs::write(repo.join(name), b"signature").unwrap();
+    }
+
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("index-v2.json")).unwrap()).unwrap();
+    let version = index["packages"]["io.alexis900.neolists"]["versions"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    version["src"] = serde_json::json!({
+        "name": format!("/{source_name}"),
+        "sha256": sha256_file(&repo.join(source_name)),
+        "size": std::fs::metadata(repo.join(source_name)).unwrap().len(),
+    });
+    let mut index_bytes = serde_json::to_vec_pretty(&index).unwrap();
+    index_bytes.push(b'\n');
+    std::fs::write(repo.join("index-v2.json"), &index_bytes).unwrap();
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join("entry.json")).unwrap()).unwrap();
+    entry["index"]["sha256"] = serde_json::json!(sha256_file(&repo.join("index-v2.json")));
+    entry["index"]["size"] = serde_json::json!(index_bytes.len());
+    let entry_bytes = serde_json::to_vec_pretty(&entry).unwrap();
+    std::fs::write(repo.join("entry.json"), &entry_bytes).unwrap();
+    std::fs::remove_file(repo.join("entry.jar")).unwrap();
+    assert!(
+        Command::new("zip")
+            .args(["-q", "-0", "-j"])
+            .arg(repo.join("entry.jar"))
+            .arg(repo.join("entry.json"))
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let archive = repo.parent().unwrap().join("archive");
+    std::fs::create_dir_all(&archive).unwrap();
+    for entry in std::fs::read_dir(&repo).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, archive.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+
+    let port = file_server(repo.parent().unwrap().to_path_buf());
+    let base = format!("http://127.0.0.1:{port}");
+    let output = dir.path().join("advanced");
+    let result = mirror(
+        &base,
+        &output,
+        &[
+            "--src-tarballs",
+            "--build-logs",
+            "--pgp-signatures",
+            "--archive",
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for name in [
+        "io.alexis900.neolists_33.apk",
+        source_name,
+        "io.alexis900.neolists_33.log.gz",
+        "index-v2.json.asc",
+        "index-v1.json.asc",
+        "entry.json.asc",
+    ] {
+        assert!(
+            output.join("repo").join(name).is_file(),
+            "missing repo/{name}"
+        );
+    }
+    for name in ["index-v2.json", "io.alexis900.neolists_33.apk"] {
+        assert!(
+            output.join("archive").join(name).is_file(),
+            "missing archive/{name}"
+        );
+    }
+
+    let plain = dir.path().join("plain");
+    let result = mirror(&base, &plain, &[]);
+    assert!(result.status.success());
+    for name in [
+        source_name,
+        "io.alexis900.neolists_33.log.gz",
+        "index-v2.json.asc",
+    ] {
+        assert!(
+            !plain.join("repo").join(name).exists(),
+            "{name} must be opt-in"
+        );
+    }
+    assert!(!plain.join("archive").exists());
+
+    let all = dir.path().join("all");
+    let result = mirror(&base, &all, &["--all"]);
+    assert!(result.status.success());
+    assert!(all.join("repo").join(source_name).is_file());
+    assert!(all.join("repo/index-v2.json.asc").is_file());
+    assert!(all.join("archive/index-v2.json").is_file());
+}
+
+fn source_name_with_asc(name: &str) -> String {
+    format!("{name}.asc")
 }

@@ -393,19 +393,26 @@ fdroidserver mirror https://mirror.example/fdroid --output-dir mirrors/example
 
 Downloads a remote repository into `<output-dir>/repo` (default
 `<host>/<path>/repo`). It fetches `index-v2.json`, the optional
-`index-v1.json`, `entry.json`/`entry.jar`, every APK and optional source
-tarball referenced by the index. APKs are streamed to a temporary file and only
-moved into place after the declared size and SHA-256 match the index; an
-existing file with the right hash is skipped. `--force` re-downloads it.
+`index-v1.json`, `entry.json`/`entry.jar` and every APK. APKs are streamed to a
+temporary file and only moved into place after the declared size and SHA-256
+match the index; an existing file with the right hash is skipped. `--force`
+re-downloads it.
 
-`entry.json` must match the index hash and size, and `entry.jar` must contain
-that exact `entry.json`. Index paths are validated before use, so `..` or
-absolute paths outside the mirror are rejected. Non-HTTP(S) URLs, missing
-indexes, truncated files and hash mismatches exit non-zero.
+Optional content:
 
-Not implemented yet: `--archive`, `--build-logs`, `--pgp-signatures` and
-`--src-tarballs` flags; source tarballs referenced by the index are mirrored
-automatically.
+- `--src-tarballs`: source tarballs referenced as `src` in the index;
+- `--build-logs`: `<apk>.log.gz` next to each APK;
+- `--pgp-signatures`: detached `.asc` files for indexes, `entry.json`,
+  `entry.jar`, APKs, source tarballs and build logs;
+- `--archive`: also mirrors the `archive` section to `<output-dir>/archive`;
+- `--all`: enables all four.
+
+APKs and source tarballs are hash/size verified. Logs and `.asc` files have no
+hash in the index and are fetched best-effort when present. `entry.json` must
+match the index hash and size, and `entry.jar` must contain that exact
+`entry.json`. Index paths are validated before use, so `..` or absolute paths
+outside the mirror are rejected. Non-HTTP(S) URLs, missing required indexes,
+truncated files and hash mismatches exit non-zero.
 
 ### `fdroidserver signatures`
 
@@ -543,7 +550,7 @@ cargo test --workspace
 | `search`, `lint`, `signindex` | Implemented |
 | `readmeta` | Implemented |
 | `rewritemeta` (deterministic, data-loss safe) | Implemented |
-| `mirror` (indexes, APKs and hash verification) | Implemented |
+| `mirror` (indexes, APKs, hash verification, archive/logs/signatures/src) | Implemented |
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local source tree) | Implemented |

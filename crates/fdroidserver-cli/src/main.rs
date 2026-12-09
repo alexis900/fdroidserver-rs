@@ -378,6 +378,21 @@ struct MirrorArgs {
     /// Re-download files even when the local hash already matches.
     #[arg(long)]
     force: bool,
+    /// Also mirror the archive section.
+    #[arg(long)]
+    archive: bool,
+    /// Mirror build logs next to APKs.
+    #[arg(long)]
+    build_logs: bool,
+    /// Mirror detached PGP signatures (.asc).
+    #[arg(long)]
+    pgp_signatures: bool,
+    /// Mirror source tarballs referenced by the index.
+    #[arg(long)]
+    src_tarballs: bool,
+    /// Enable archive, build logs, PGP signatures and source tarballs.
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -2609,14 +2624,92 @@ async fn mirror(args: MirrorArgs) -> Result<()> {
             directory
         }
     };
-    let repo = base_dir.join("repo");
-    std::fs::create_dir_all(&repo).with_context(|| format!("creating {}", repo.display()))?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(args.timeout))
         .build()
         .context("building HTTP client")?;
+    let options = MirrorOptions {
+        force: args.force,
+        build_logs: args.build_logs || args.all,
+        pgp_signatures: args.pgp_signatures || args.all,
+        src_tarballs: args.src_tarballs || args.all,
+        archive: args.archive || args.all,
+    };
 
-    let index_bytes = fetch_required(&client, &format!("{base}/index-v2.json")).await?;
+    let sections: Vec<&str> = if options.archive {
+        vec!["repo", "archive"]
+    } else {
+        vec!["repo"]
+    };
+    let mut totals = MirrorStats::default();
+    for section in sections {
+        let section_base = format!("{base}/{section}");
+        let section_dir = base_dir.join(section);
+        match mirror_section(
+            &client,
+            &section_base,
+            &section_dir,
+            section == "repo",
+            &options,
+        )
+        .await
+        {
+            Ok(stats) => totals.add(stats),
+            Err(error) if section == "archive" => {
+                println!("archive not mirrored: {error:#}");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    println!(
+        "mirrored {} file(s), skipped {} unchanged, {} optional file(s), from {base} -> {}",
+        totals.verified,
+        totals.skipped,
+        totals.optional,
+        base_dir.display()
+    );
+    Ok(())
+}
+
+struct MirrorOptions {
+    force: bool,
+    archive: bool,
+    build_logs: bool,
+    pgp_signatures: bool,
+    src_tarballs: bool,
+}
+
+#[derive(Default)]
+struct MirrorStats {
+    verified: usize,
+    skipped: usize,
+    optional: usize,
+}
+
+impl MirrorStats {
+    fn add(&mut self, other: Self) {
+        self.verified += other.verified;
+        self.skipped += other.skipped;
+        self.optional += other.optional;
+    }
+}
+
+async fn mirror_section(
+    client: &reqwest::Client,
+    base: &str,
+    repo: &Path,
+    required: bool,
+    options: &MirrorOptions,
+) -> Result<MirrorStats> {
+    std::fs::create_dir_all(repo).with_context(|| format!("creating {}", repo.display()))?;
+    let index_bytes = if required {
+        Some(fetch_required(client, &format!("{base}/index-v2.json")).await?)
+    } else {
+        fetch_optional(client, &format!("{base}/index-v2.json")).await?
+    };
+    let Some(index_bytes) = index_bytes else {
+        bail!("{base}/index-v2.json was not found");
+    };
     let index: fdroidserver_index::IndexV2 =
         serde_json::from_slice(&index_bytes).context("parsing index-v2.json")?;
     let issues = fdroidserver_index::validate(&index);
@@ -2625,14 +2718,14 @@ async fn mirror(args: MirrorArgs) -> Result<()> {
     }
     let index_sha256 = sha256_hex(&index_bytes);
 
-    let index_v1 = fetch_optional(&client, &format!("{base}/index-v1.json")).await?;
+    let index_v1 = fetch_optional(client, &format!("{base}/index-v1.json")).await?;
     if let Some(bytes) = &index_v1 {
         let _: fdroidserver_index::IndexV1 =
             serde_json::from_slice(bytes).context("parsing index-v1.json")?;
     }
 
-    let entry_bytes = fetch_optional(&client, &format!("{base}/entry.json")).await?;
-    let entry_jar = fetch_optional(&client, &format!("{base}/entry.jar")).await?;
+    let entry_bytes = fetch_optional(client, &format!("{base}/entry.json")).await?;
+    let entry_jar = fetch_optional(client, &format!("{base}/entry.jar")).await?;
     if entry_bytes.is_some() != entry_jar.is_some() {
         bail!("remote repository must serve entry.json and entry.jar together");
     }
@@ -2659,32 +2752,49 @@ async fn mirror(args: MirrorArgs) -> Result<()> {
         }
     }
 
-    let mut downloaded = 0usize;
-    let mut skipped = 0usize;
+    let mut stats = MirrorStats::default();
     let mut failures = Vec::new();
+    let mut extra_files: Vec<String> = Vec::new();
     for (package, metadata) in &index.packages {
         for version in metadata.versions.values() {
-            for file in std::iter::once(&version.file).chain(version.src.iter()) {
+            let files = std::iter::once(&version.file).chain(
+                options
+                    .src_tarballs
+                    .then_some(version.src.as_ref())
+                    .flatten(),
+            );
+            for file in files {
                 if !fdroidserver_index::is_repo_path(&file.name) {
                     failures.push(format!("{package}: unsafe file path {:?}", file.name));
                     continue;
                 }
+                extra_files.push(file.name.trim_start_matches('/').to_owned());
                 let relative = file.name.trim_start_matches('/');
                 let destination = repo.join(relative);
-                if !args.force && file_matches(&destination, &file.sha256, file.size).await {
-                    skipped += 1;
-                    continue;
+                if !options.force && file_matches(&destination, &file.sha256, file.size).await {
+                    stats.skipped += 1;
+                } else {
+                    if let Some(parent) = destination.parent() {
+                        std::fs::create_dir_all(parent)
+                            .with_context(|| format!("creating {}", parent.display()))?;
+                    }
+                    let remote = format!("{base}/{}", file.name.trim_start_matches('/'));
+                    match download_verified(client, &remote, &destination, &file.sha256, file.size)
+                        .await
+                    {
+                        Ok(()) => stats.verified += 1,
+                        Err(error) => {
+                            failures.push(format!("{}: {error:#}", file.name));
+                            continue;
+                        }
+                    }
                 }
-                if let Some(parent) = destination.parent() {
-                    std::fs::create_dir_all(parent)
-                        .with_context(|| format!("creating {}", parent.display()))?;
-                }
-                let remote = format!("{base}/{}", file.name.trim_start_matches('/'));
-                match download_verified(&client, &remote, &destination, &file.sha256, file.size)
-                    .await
+                if options.build_logs
+                    && let Some(log) = build_log_name(&file.name)
+                    && let Some(count) =
+                        download_optional_file(client, base, repo, &log, options.force).await?
                 {
-                    Ok(()) => downloaded += 1,
-                    Err(error) => failures.push(format!("{}: {error:#}", file.name)),
+                    stats.optional += count;
                 }
             }
         }
@@ -2706,11 +2816,60 @@ async fn mirror(args: MirrorArgs) -> Result<()> {
     if let Some(temporary) = entry_jar_temporary {
         tokio::fs::rename(&temporary, repo.join("entry.jar")).await?;
     }
-    println!(
-        "mirrored {downloaded} file(s), skipped {skipped} unchanged, from {base} -> {}",
-        repo.display()
-    );
-    Ok(())
+
+    if options.pgp_signatures {
+        let mut names = vec!["index-v2.json".to_owned()];
+        if index_v1.is_some() {
+            names.push("index-v1.json".to_owned());
+        }
+        if entry_bytes.is_some() {
+            names.push("entry.json".to_owned());
+        }
+        if entry_jar.is_some() {
+            names.push("entry.jar".to_owned());
+        }
+        names.extend(extra_files);
+        for name in names {
+            if let Some(count) =
+                download_optional_file(client, base, repo, &format!("{name}.asc"), options.force)
+                    .await?
+            {
+                stats.optional += count;
+            }
+        }
+    }
+    Ok(stats)
+}
+
+fn build_log_name(path: &str) -> Option<String> {
+    path.strip_suffix(".apk")
+        .map(|stem| format!("{stem}.log.gz"))
+}
+
+async fn download_optional_file(
+    client: &reqwest::Client,
+    base: &str,
+    repo: &Path,
+    name: &str,
+    force: bool,
+) -> Result<Option<usize>> {
+    let relative = name.trim_start_matches('/');
+    let destination = repo.join(relative);
+    if !force && destination.is_file() {
+        return Ok(Some(0));
+    }
+    let Some(bytes) = fetch_optional(client, &format!("{base}/{relative}")).await? else {
+        return Ok(None);
+    };
+    if destination.is_file() && std::fs::read(&destination).ok().as_deref() == Some(&bytes) {
+        return Ok(Some(0));
+    }
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&destination, bytes)
+        .with_context(|| format!("writing {}", destination.display()))?;
+    Ok(Some(1))
 }
 
 async fn fetch_required(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
