@@ -1644,3 +1644,168 @@ fn readmeta_edge_cases_match_upstream() {
     assert!(!upstream_output.status.success());
     assert!(!our_output.status.success());
 }
+
+#[test]
+fn btlog_matches_upstream_file_set_and_indexes() {
+    let (Some(fdroid), Some(apk), Some(keystore), Some(storepass), Some(alias)) = (
+        env("FDROID"),
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+    ) else {
+        eprintln!("skipping: set FDROID and the APK/keystore fixtures");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let seed = dir.path().join("seed");
+    std::fs::create_dir_all(seed.join("repo")).unwrap();
+    std::fs::create_dir_all(seed.join("metadata")).unwrap();
+    std::fs::copy(&apk, seed.join("repo/a.apk")).unwrap();
+    std::fs::write(
+        seed.join("metadata/io.alexis900.neolists.yml"),
+        "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    std::fs::write(
+        seed.join("config.yml"),
+        "repo_url: https://example.org/fdroid/repo\nrepo_name: Test\nrepo_description: Test\n",
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args([
+            "update",
+            "--nosign",
+            "--rename-apks",
+            "--address",
+            "https://example.org/fdroid/repo",
+        ])
+        .current_dir(&seed);
+    run(&mut command, "seed update");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args([
+            "signindex",
+            "--repo",
+            "repo",
+            "--keystore",
+            &keystore,
+            "--storepass",
+            &storepass,
+            "--key-alias",
+            &alias,
+        ])
+        .current_dir(&seed);
+    run(&mut command, "seed signindex");
+    // index.jar requires an index_unsigned.jar; create one like update --nosign does.
+    let file = std::fs::File::create(seed.join("repo/index_unsigned.jar")).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    zip.start_file(
+        "index.xml",
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    std::io::Write::write_all(&mut zip, b"<fdroid/>").unwrap();
+    zip.finish().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args([
+            "signindex",
+            "--repo",
+            "repo",
+            "--keystore",
+            &keystore,
+            "--storepass",
+            &storepass,
+            "--key-alias",
+            &alias,
+        ])
+        .current_dir(&seed);
+    run(&mut command, "seed signindex jar");
+
+    let port = static_server(seed.clone());
+    let url = format!("http://127.0.0.1:{port}");
+    let mut roots = Vec::new();
+    for name in ["up", "rs"] {
+        let root = dir.path().join(name).join("log");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("README"), "init\n").unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "fixture@example.org"],
+            vec!["config", "user.name", "Fixture"],
+            vec!["add", "-A"],
+            vec!["commit", "-qm", "init"],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        roots.push(root);
+    }
+    let upstream = &roots[0];
+    let ours = &roots[1];
+
+    let mut command = Command::new(&fdroid);
+    command
+        .args([
+            "btlog",
+            "--git-repo",
+            upstream.to_str().unwrap(),
+            "--url",
+            &url,
+        ])
+        .current_dir(dir.path())
+        .env("LC_ALL", "C");
+    run(&mut command, "upstream btlog");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args(["btlog", "--git-repo", ours.to_str().unwrap(), "--url", &url])
+        .current_dir(dir.path());
+    run(&mut command, "fdroidserver-rs btlog");
+
+    let files = |root: &Path| {
+        tree_hashes(root)
+            .into_keys()
+            .filter(|name| !name.starts_with(".git/") && name != "README")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files(upstream), files(ours));
+
+    let upstream_index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(upstream.join("repo/index-v2.json")).unwrap())
+            .unwrap();
+    let our_index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ours.join("repo/index-v2.json")).unwrap()).unwrap();
+    assert_eq!(upstream_index, our_index);
+
+    for jar in ["index.jar", "index-v1.jar", "entry.jar"] {
+        let names = |path: &Path| {
+            let file = std::fs::File::open(path).unwrap();
+            let mut archive = zip::ZipArchive::new(file).unwrap();
+            let mut names: Vec<String> = (0..archive.len())
+                .map(|index| {
+                    archive
+                        .by_index(index)
+                        .unwrap()
+                        .name()
+                        .unwrap()
+                        .into_owned()
+                })
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&upstream.join("repo").join(jar)),
+            names(&ours.join("repo").join(jar))
+        );
+    }
+}

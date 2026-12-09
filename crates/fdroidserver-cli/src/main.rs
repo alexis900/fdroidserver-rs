@@ -5704,11 +5704,7 @@ async fn btlog(args: BtlogArgs) -> Result<()> {
             .timeout(Duration::from_secs(30))
             .build()
             .context("building HTTP client")?;
-        let sections: Vec<&str> = if args.archive {
-            vec!["repo", "archive"]
-        } else {
-            vec!["repo"]
-        };
+        let sections: Vec<&str> = vec!["repo", "archive"];
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -5731,9 +5727,8 @@ async fn btlog(args: BtlogArgs) -> Result<()> {
                 &cache.join(section),
             )
             .await?;
-            if downloaded {
-                changed += log_btlog_section(&section_temporary, log, section, args.dry_run)?;
-            } else if section == "repo" && !section_log.join("index-v2.json").is_file() {
+            changed += log_btlog_section(&section_temporary, log, section, args.dry_run)?;
+            if !downloaded && section == "repo" && !section_log.join("index-v2.json").is_file() {
                 missing_required = true;
             }
         }
@@ -5815,6 +5810,8 @@ async fn fetch_btlog_section(
         "entry.json",
         "entry.jar",
         "index.xml",
+        "index-v1.jar",
+        "index.jar",
     ] {
         let url = format!("{}/{section}/{name}", base.trim_end_matches('/'));
         let head = client
@@ -5923,7 +5920,7 @@ fn log_btlog_section(
             changed.push(name.to_owned());
         }
     }
-    for name in ["index-v1.jar", "entry.jar"] {
+    for name in ["index-v1.jar", "index.jar", "entry.jar"] {
         let file = source.join(name);
         if !file.is_file() {
             continue;
