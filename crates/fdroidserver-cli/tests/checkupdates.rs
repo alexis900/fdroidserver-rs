@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn text_server(body: String) -> u16 {
@@ -205,5 +205,211 @@ fn checkupdates_rejects_unsupported_tags_repo_type() {
         String::from_utf8_lossy(&output.stderr).contains("only supports RepoType: git"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.org")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.org")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} failed");
+}
+
+fn manifest_repo(root: &Path) -> PathBuf {
+    let repo = root.join("upstream-manifest");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(
+        repo.join("AndroidManifest.xml"),
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"io.example.auto\" android:versionCode=\"5\" android:versionName=\"1.0\" />\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "manifest 5"]);
+    repo
+}
+
+fn checkupdates_in(root: &Path, metadata: &Path, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["checkupdates", "--metadata", metadata.to_str().unwrap()])
+        .args(extra)
+        .current_dir(root)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn checkupdates_repomanifest_reads_branch_manifest() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+    {
+        eprintln!("skipping: git is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = manifest_repo(dir.path());
+    let metadata_dir = dir.path().join("metadata");
+    let app = "io.example.auto";
+    metadata(
+        &metadata_dir,
+        app,
+        &format!(
+            "Name: Auto App\nSummary: Auto\nDescription: Auto app\nLicense: MIT\nCategories:\n  - Development\nRepoType: git\nRepo: {}\nUpdateCheckMode: RepoManifest\nCurrentVersion: 0.9\nCurrentVersionCode: 4\n",
+            repo.display()
+        ),
+    );
+    let output = checkupdates(&metadata_dir, &[]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("io.example.auto: 1.0 (5) updated"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let base_branch = String::from_utf8_lossy(
+        &Command::new("git")
+            .args(["branch", "--show-current"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    git(&repo, &["checkout", "-qb", "release"]);
+    std::fs::write(
+        repo.join("AndroidManifest.xml"),
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"io.example.auto\" android:versionCode=\"7\" android:versionName=\"1.2\" />\n",
+    )
+    .unwrap();
+    git(&repo, &["commit", "-qam", "manifest 7"]);
+    git(&repo, &["checkout", "-q", &base_branch]);
+    let value = read_metadata(&metadata_dir, app);
+    assert_eq!(value["CurrentVersionCode"].as_i64(), Some(5));
+    let metadata_dir_branch = dir.path().join("metadata-branch");
+    std::fs::create_dir_all(&metadata_dir_branch).unwrap();
+    std::fs::write(
+        metadata_dir_branch.join(format!("{app}.yml")),
+        serde_yaml::to_string(&value).unwrap(),
+    )
+    .unwrap();
+    let branch_metadata = std::fs::read_to_string(metadata_dir_branch.join(format!("{app}.yml")))
+        .unwrap()
+        .replace(
+            "UpdateCheckMode: RepoManifest",
+            "UpdateCheckMode: RepoManifest/release",
+        );
+    std::fs::write(
+        metadata_dir_branch.join(format!("{app}.yml")),
+        branch_metadata,
+    )
+    .unwrap();
+    let output = checkupdates(&metadata_dir_branch, &[]);
+    assert!(output.status.success());
+    assert_eq!(
+        read_metadata(&metadata_dir_branch, app)["CurrentVersionCode"].as_i64(),
+        Some(7)
+    );
+}
+
+#[test]
+fn checkupdates_auto_generates_builds_and_commits() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+    {
+        eprintln!("skipping: git is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = manifest_repo(dir.path());
+    let work = dir.path().join("work");
+    let metadata_dir = work.join("metadata");
+    std::fs::create_dir_all(&metadata_dir).unwrap();
+    git(&work, &["init", "-q"]);
+    let app = "io.example.auto";
+    metadata(
+        &metadata_dir,
+        app,
+        &format!(
+            "Name: Auto App\nSummary: Auto\nDescription: Auto app\nLicense: MIT\nCategories:\n  - Development\nRepoType: git\nRepo: {}\nUpdateCheckMode: RepoManifest\nAutoUpdateMode: 'Version+nightly %v'\nCurrentVersion: 0.9\nCurrentVersionCode: 4\nBuilds:\n  - versionName: '0.9'\n    versionCode: 4\n    build: echo hi\n    output: app.apk\n    commit: old\n",
+            repo.display()
+        ),
+    );
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-qm", "initial metadata"]);
+
+    let output = checkupdates_in(&work, &metadata_dir, &["--auto", "--commit"]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = read_metadata(&metadata_dir, app);
+    assert_eq!(value["CurrentVersionCode"].as_i64(), Some(5));
+    assert_eq!(value["CurrentVersion"], "1.0");
+    let builds = value["Builds"].as_sequence().unwrap();
+    assert_eq!(builds.len(), 2, "{builds:?}");
+    let latest = &builds[1];
+    assert_eq!(latest["versionCode"].as_i64(), Some(5));
+    assert_eq!(latest["versionName"], "1.0nightly");
+    assert_eq!(latest["commit"], "1.0");
+    assert!(latest.get("disable").is_none());
+
+    let subject = Command::new("git")
+        .args(["log", "-1", "--pretty=%s"])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&subject.stdout).trim(),
+        "Update Auto App to 5"
+    );
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    assert!(
+        status.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+
+    metadata(
+        &metadata_dir,
+        "io.example.static",
+        &format!(
+            "Name: Static\nSummary: Static\nDescription: Static app\nLicense: MIT\nCategories:\n  - Development\nRepoType: git\nRepo: {}\nUpdateCheckMode: RepoManifest\nAutoUpdateMode: None\nCurrentVersionCode: 1\n",
+            repo.display()
+        ),
+    );
+    let output = checkupdates(&metadata_dir, &["--autoonly"]);
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("io.example.static: skipped"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        read_metadata(&metadata_dir, "io.example.static")["CurrentVersionCode"].as_i64(),
+        Some(1)
     );
 }

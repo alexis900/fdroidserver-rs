@@ -312,7 +312,19 @@ struct CheckupdatesArgs {
     dry_run: bool,
     #[arg(long)]
     json: bool,
-    /// Upstream git command used for UpdateCheckMode: Tags.
+    /// Generate/update Builds entries according to AutoUpdateMode.
+    #[arg(long)]
+    auto: bool,
+    /// Only process apps whose AutoUpdateMode is not None/Static.
+    #[arg(long)]
+    autoonly: bool,
+    /// Commit metadata changes to the surrounding git repository.
+    #[arg(long)]
+    commit: bool,
+    /// Skip the clean-worktree check before committing.
+    #[arg(long)]
+    allow_dirty: bool,
+    /// Upstream git command used for Tags and RepoManifest.
     #[arg(long, env = "FDROIDSERVER_GIT", default_value = "git")]
     git: PathBuf,
 }
@@ -2822,6 +2834,8 @@ struct CheckMetadata {
     version: Option<String>,
     #[serde(rename = "CurrentVersionCode", default)]
     version_code: Option<i64>,
+    #[serde(rename = "AutoUpdateMode", default)]
+    auto_update_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2849,6 +2863,9 @@ async fn checkupdates(args: CheckupdatesArgs) -> Result<()> {
             "metadata directory {} does not exist",
             args.metadata.display()
         );
+    }
+    if args.commit && !args.allow_dirty {
+        ensure_clean_worktree(&args.git)?;
     }
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&args.metadata)? {
@@ -2956,6 +2973,23 @@ async fn check_one(
         serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     let value: serde_yaml::Value =
         serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    let auto_mode = metadata
+        .auto_update_mode
+        .as_deref()
+        .unwrap_or("None")
+        .trim()
+        .to_owned();
+    if args.autoonly && matches!(auto_mode.as_str(), "" | "None" | "Static") {
+        return Ok(CheckResult {
+            appid: appid.to_owned(),
+            status: "skipped".to_owned(),
+            version: metadata.version,
+            version_code: metadata.version_code,
+            previous_version: None,
+            previous_version_code: None,
+            error: None,
+        });
+    }
     let mode = metadata.mode.as_deref().unwrap_or("None").trim().to_owned();
     if matches!(mode.as_str(), "" | "None" | "Static") {
         return Ok(CheckResult {
@@ -2982,6 +3016,13 @@ async fn check_one(
             metadata.repo.as_deref(),
             metadata.data.as_deref(),
         )?
+    } else if mode == "RepoManifest" || mode.starts_with("RepoManifest/") {
+        if let Some(repo_type) = metadata.repo_type.as_deref()
+            && repo_type != "git"
+        {
+            bail!("UpdateCheckMode: RepoManifest only supports RepoType: git");
+        }
+        check_repomanifest(&args.git, metadata.repo.as_deref(), appid, &mode)?
     } else {
         return Ok(CheckResult {
             appid: appid.to_owned(),
@@ -3014,10 +3055,23 @@ async fn check_one(
     } else if args.dry_run {
         "would-update"
     } else {
+        if args.auto && previous_code == 0 {
+            bail!("--auto requires an existing CurrentVersionCode");
+        }
         let mut value = value;
         let mapping = value
             .as_mapping_mut()
             .context("metadata must be a YAML mapping")?;
+        let name = mapping
+            .get(serde_yaml::Value::String("Name".to_owned()))
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or(appid)
+            .to_owned();
+        let build_added = if args.auto {
+            apply_auto_update(mapping, &auto_mode, &version, version_code)?
+        } else {
+            false
+        };
         mapping.insert(
             serde_yaml::Value::String("CurrentVersion".to_owned()),
             serde_yaml::Value::String(version.clone()),
@@ -3028,6 +3082,14 @@ async fn check_one(
         );
         let canonical = canonical_metadata(&serde_yaml::to_string(&value)?)?;
         write_metadata_atomically(path, &canonical)?;
+        if args.commit {
+            let message = if build_added {
+                format!("Update {name} to {version_code}")
+            } else {
+                format!("Update CurrentVersionCode of {name} to {version_code}")
+            };
+            commit_metadata(&args.git, path, &message)?;
+        }
         "updated"
     };
     Ok(CheckResult {
@@ -3039,6 +3101,202 @@ async fn check_one(
         previous_version_code: metadata.version_code,
         error: None,
     })
+}
+
+fn check_repomanifest(
+    git: &Path,
+    repo: Option<&str>,
+    appid: &str,
+    mode: &str,
+) -> Result<(String, i64)> {
+    let repo = repo.context("UpdateCheckMode RepoManifest requires Repo")?;
+    if !Path::new(repo).is_dir() {
+        bail!("RepoManifest requires a local git Repo in this implementation");
+    }
+    let branch = mode
+        .strip_prefix("RepoManifest/")
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty());
+    let rev = resolve_manifest_rev(git, Path::new(repo), branch)?;
+    let output = std::process::Command::new(git)
+        .args(["-C", repo, "ls-tree", "-r", "--name-only", &rev])
+        .output()
+        .with_context(|| format!("running {}", git.display()))?;
+    if !output.status.success() {
+        bail!(
+            "git ls-tree failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let manifest_regex = Regex::new(r"<manifest\b[^>]*>").context("manifest regex")?;
+    let mut best: Option<(String, i64)> = None;
+    for path in String::from_utf8_lossy(&output.stdout).lines() {
+        if !path.ends_with("AndroidManifest.xml") {
+            continue;
+        }
+        let output = std::process::Command::new(git)
+            .args(["-C", repo, "show", &format!("{rev}:{path}")])
+            .output()
+            .with_context(|| format!("running {}", git.display()))?;
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some(tag) = manifest_regex
+            .find(&text)
+            .map(|value| value.as_str().to_owned())
+        else {
+            continue;
+        };
+        let Some(package) = capture_xml_attribute(&tag, r#"\bpackage\s*=\s*"([^"]+)""#) else {
+            continue;
+        };
+        if package != appid {
+            continue;
+        }
+        let Some(code) = capture_xml_attribute(&tag, r#"\bandroid:versionCode\s*=\s*"([0-9]+)""#)
+            .and_then(|value| value.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let version = capture_xml_attribute(&tag, r#"\bandroid:versionName\s*=\s*"([^"]+)""#)
+            .unwrap_or_else(|| code.to_string());
+        if best.as_ref().is_none_or(|(_, current)| code > *current) {
+            best = Some((version, code));
+        }
+    }
+    best.context("no AndroidManifest.xml with versionCode and package found")
+}
+
+fn resolve_manifest_rev(git: &Path, repo: &Path, branch: Option<&str>) -> Result<String> {
+    let candidates: Vec<String> = match branch {
+        Some(branch) => vec![branch.to_owned(), format!("origin/{branch}")],
+        None => vec!["HEAD".to_owned()],
+    };
+    for candidate in candidates {
+        let status = std::process::Command::new(git)
+            .current_dir(repo)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{candidate}^{{commit}}"),
+            ])
+            .status()
+            .with_context(|| format!("running {}", git.display()))?;
+        if status.success() {
+            return Ok(candidate);
+        }
+    }
+    bail!("git revision not found: {}", branch.unwrap_or("HEAD"));
+}
+
+fn apply_auto_update(
+    mapping: &mut serde_yaml::Mapping,
+    mode: &str,
+    version: &str,
+    version_code: i64,
+) -> Result<bool> {
+    let mode = mode.trim();
+    if matches!(mode, "" | "None" | "Static") {
+        return Ok(false);
+    }
+    let Some(rest) = mode.strip_prefix("Version") else {
+        bail!("invalid AutoUpdateMode: {mode}");
+    };
+    let rest = rest.trim();
+    let (suffix, pattern) = if let Some(rest) = rest.strip_prefix('+') {
+        match rest.split_once(char::is_whitespace) {
+            Some((suffix, pattern)) => (suffix.trim().to_owned(), pattern.trim().to_owned()),
+            None => (rest.trim().to_owned(), String::new()),
+        }
+    } else {
+        (String::new(), rest.to_owned())
+    };
+    let Some(builds) = mapping
+        .get_mut(serde_yaml::Value::String("Builds".to_owned()))
+        .and_then(serde_yaml::Value::as_sequence_mut)
+    else {
+        return Ok(false);
+    };
+    let Some(last) = builds.last().and_then(serde_yaml::Value::as_mapping) else {
+        return Ok(false);
+    };
+    let last_code = last
+        .get(serde_yaml::Value::String("versionCode".to_owned()))
+        .and_then(serde_yaml::Value::as_i64)
+        .unwrap_or(0);
+    if last_code > version_code {
+        bail!("latest build recipe versionCode {last_code} is newer than {version_code}");
+    }
+    if last_code == version_code {
+        return Ok(false);
+    }
+    let mut build = last.clone();
+    build.insert(
+        serde_yaml::Value::String("versionCode".to_owned()),
+        serde_yaml::Value::Number(version_code.into()),
+    );
+    build.remove(serde_yaml::Value::String("disable".to_owned()));
+    if build.contains_key(serde_yaml::Value::String("versionName".to_owned())) {
+        build.insert(
+            serde_yaml::Value::String("versionName".to_owned()),
+            serde_yaml::Value::String(format!("{version}{suffix}")),
+        );
+    }
+    if !pattern.is_empty() {
+        build.insert(
+            serde_yaml::Value::String("commit".to_owned()),
+            serde_yaml::Value::String(
+                pattern
+                    .replace("%v", version)
+                    .replace("%c", &version_code.to_string()),
+            ),
+        );
+    }
+    builds.push(serde_yaml::Value::Mapping(build));
+    Ok(true)
+}
+
+fn ensure_clean_worktree(git: &Path) -> Result<()> {
+    let output = std::process::Command::new(git)
+        .args(["status", "--porcelain"])
+        .output();
+    if let Ok(output) = output
+        && output.status.success()
+        && !output.stdout.is_empty()
+    {
+        bail!("git worktree has uncommitted changes (use --allow-dirty)");
+    }
+    Ok(())
+}
+
+fn commit_metadata(git: &Path, path: &Path, message: &str) -> Result<()> {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    for args in [
+        vec!["add", "--", absolute.to_str().unwrap_or_default()],
+        vec![
+            "commit",
+            "-qm",
+            message,
+            "--",
+            absolute.to_str().unwrap_or_default(),
+        ],
+    ] {
+        let output = std::process::Command::new(git)
+            .args(&args)
+            .output()
+            .with_context(|| format!("running {}", git.display()))?;
+        if !output.status.success() {
+            bail!(
+                "git {} failed: {}{}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn check_http(client: &reqwest::Client, data: Option<&str>) -> Result<(String, i64)> {

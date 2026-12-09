@@ -343,12 +343,26 @@ newer version is found. Supported `UpdateCheckMode`s:
 - `Tags` or `Tags:<regex>` for `RepoType: git`, using `git ls-remote --tags`
   and `UpdateCheckData` regexes against the tag name. File-based
   `UpdateCheckData` for tags is rejected because it would require a checkout.
+- `RepoManifest` and `RepoManifest/<branch>` for a local `RepoType: git`
+  repository, reading `AndroidManifest.xml` at `HEAD` or the branch with
+  `git show` (no checkout) and choosing the highest `versionCode`.
 
 `UpdateCheckIgnore` is applied to the found version. `None`/`Static` and
-unsupported modes (for example `RepoManifest`) are skipped. Metadata is
-rewritten in the same canonical form as `rewritemeta`; `--dry-run` reports
-changes without writing, and `--json` returns per-app results. Network and
-regex failures exit non-zero.
+unsupported modes are skipped. Metadata is rewritten in the same canonical form
+as `rewritemeta`; `--dry-run` reports changes without writing, and `--json`
+returns per-app results. Network, regex, git and manifest failures exit
+non-zero.
+
+`--auto` applies `AutoUpdateMode`:
+
+- `Version` clones the latest `Builds` entry for the new `versionCode`;
+- `Version+<suffix> <pattern>` appends the suffix to `versionName` and expands
+  `%v`/`%c` in the commit pattern;
+- `disable:` is removed from the generated build and existing fields are kept.
+
+`--autoonly` skips apps whose mode is `None`/`Static`. `--commit` commits the
+rewritten metadata to the surrounding git repository unless the worktree is
+dirty (`--allow-dirty` overrides that check).
 
 ### `fdroidserver gpgsign`
 
@@ -527,7 +541,7 @@ cargo test --workspace
 | `rewritemeta` (deterministic, data-loss safe) | Implemented |
 | `mirror` (indexes, APKs and hash verification) | Implemented |
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
-| `checkupdates` (HTTP and git Tags) | Implemented |
+| `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local source tree) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
 | `btlog` (git-backed transparency log) | Implemented |
