@@ -105,3 +105,88 @@ fn scanner_exit_code_reflects_findings() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn scanner_inspects_apk_dex_and_so_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    std::fs::create_dir_all(stage.join("lib/arm64-v8a")).unwrap();
+    std::fs::write(
+        stage.join("classes.dex"),
+        b"Lcom/mopub/mobileads/MoPub;Lcom/google/firebase/FirebaseApp;",
+    )
+    .unwrap();
+    std::fs::write(
+        stage.join("lib/arm64-v8a/libtracker.so"),
+        b"com/appsflyer/AppsFlyerLib",
+    )
+    .unwrap();
+    let apk = dir.path().join("fixture.apk");
+    assert!(
+        Command::new("zip")
+            .args(["-q", "-0", "-r"])
+            .arg(&apk)
+            .args(["classes.dex", "lib"])
+            .current_dir(&stage)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["scanner", "--apk", apk.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Ads: com.mopub"), "{stdout}");
+    assert!(stdout.contains("Tracking: com.appsflyer"), "{stdout}");
+    assert!(stdout.contains("Tracking: com.google.firebase"), "{stdout}");
+}
+
+#[test]
+fn scanner_reads_native_libraries_in_a_source_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let libs = dir.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    std::fs::write(
+        libs.join("libtracking.so"),
+        b"\x7fELF....com/crashlytics/Fabric....",
+    )
+    .unwrap();
+    let output = scanner(dir.path(), &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("NonFreeAssets: prebuilt binary"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Tracking: com.crashlytics"), "{stdout}");
+}
+
+#[test]
+fn scanner_matches_expanded_signature_database() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("src/Tracking.java"),
+        "import com.mopub.mobileads.MoPubView;\nimport com.appsflyer.AppsFlyerLib;\nimport com.segment.analytics.Analytics;\n",
+    )
+    .unwrap();
+    let output = scanner(dir.path(), &[]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Ads: com.mopub"), "{stdout}");
+    assert!(stdout.contains("Tracking: com.appsflyer"), "{stdout}");
+    assert!(
+        stdout.contains("Tracking: com.segment.analytics"),
+        "{stdout}"
+    );
+}

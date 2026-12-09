@@ -299,25 +299,33 @@ Detached signatures are still not logged.
 
 ```sh
 fdroidserver scanner path/to/source
-fdroidserver scanner path/to/source --json --exit-code
+fdroidserver scanner --apk app.apk --apk another.apk
+fdroidserver scanner app.apk --json --exit-code
 fdroidserver scanner path/to/source --exclude app/libs --no-binaries
 ```
 
-Scans a source tree for common F-Droid red flags:
+Scans source trees and APKs for common F-Droid red flags:
 
-- `Tracking`: Firebase, Google Analytics/Ads, Crashlytics and Facebook events/ads
-  references in Java/Kotlin/Gradle/XML and related text files;
-- `Ads`: Amazon ads;
-- `NonFreeComp`: Amazon IAP;
-- `NonFreeNet`: Google Play Core/Review;
+- `Tracking`: Firebase, Google Analytics/Tag Manager, Crashlytics, Facebook
+  events, Mixpanel, Amplitude, Segment, Flurry, AppsFlyer, Adjust, Braze,
+  Sentry, Bugsnag and New Relic;
+- `Ads`: Google Ads, Facebook Ads, MoPub, Unity Ads, AppLovin, Chartboost,
+  ironSource, Vungle, AdColony, StartApp, Amazon Ads and Smaato;
+- `NonFreeComp`: Amazon IAP, Unity Player and Google licensing;
+- `NonFreeNet`: Google Play Core/GCM and AWS;
 - `NonFreeAssets`: prebuilt `.a`, `.aar`, `.class`, `.dex`, `.jar`, `.so`,
-  `.zip` and `.wasm` files (the Gradle wrapper is ignored).
+  `.zip`, `.wasm` and embedded APKs (the Gradle wrapper is ignored).
 
-Findings include the relative path and line of the first match per signature.
+For APKs (`--apk` or a `.apk` positional) the scanner inspects `classes*.dex`
+and `lib/**/*.so` entries directly, matching both dotted and JVM slash forms.
+For source trees it scans text files and also reads `.so`/`.dex` bytes for the
+signature table. Findings include the path (or `apk!entry`) and, for text, the
+line of the first match.
+
 `--json` emits structured results; `--exit-code` returns 1 when anything is
 found; `--exclude` skips path prefixes and `--no-binaries` disables binary
-detection. This is a focused subset of the original signature database and does
-not inspect APK contents, check permissions or query remote signature caches.
+detection. Permissions, remote signature caches and a byte-for-byte copy of the
+upstream database are still out of scope.
 
 ### `fdroidserver import`
 
@@ -595,7 +603,7 @@ cargo test --workspace
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local source, git URL, Flutter and React Native templates) | Implemented |
-| `scanner` (code, tracking and prebuilt binaries) | Implemented |
+| `scanner` (extended signatures, APK/DEX/SO and binaries) | Implemented |
 | `btlog` (git-backed, HTTP/ETag, archive, index.xml, git remote) | Implemented |
 | `nightly` (signed APK + metadata publishing, CI env) | Implemented |
 | Native JAR signing in NeoStore (`NativeJarSigner`) | Implemented |

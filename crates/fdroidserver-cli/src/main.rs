@@ -286,9 +286,11 @@ struct BtlogArgs {
 
 #[derive(Debug, Parser)]
 struct ScannerArgs {
-    /// Source tree to scan.
-    #[arg(default_value = ".")]
-    source: PathBuf,
+    /// Source tree or APK to scan.
+    source: Option<PathBuf>,
+    /// Additional APK files to scan (repeatable).
+    #[arg(long = "apk")]
+    apks: Vec<PathBuf>,
     #[arg(long)]
     json: bool,
     /// Exit with code 1 when findings are present.
@@ -4255,16 +4257,39 @@ struct ScanFinding {
 }
 
 const SCAN_SIGNATURES: &[(&str, &str)] = &[
-    ("com.google.firebase", "Tracking"),
-    ("com.google.android.gms.ads", "Tracking"),
+    ("com.google.android.gms.ads", "Ads"),
     ("com.google.android.gms.analytics", "Tracking"),
+    ("com.google.android.gms.tagmanager", "Tracking"),
+    ("com.google.firebase", "Tracking"),
     ("com.crashlytics", "Tracking"),
+    ("com.facebook.ads", "Ads"),
     ("com.facebook.appevents", "Tracking"),
-    ("com.facebook.ads", "Tracking"),
+    ("com.mopub", "Ads"),
+    ("com.unity3d.ads", "Ads"),
+    ("com.applovin", "Ads"),
+    ("com.chartboost", "Ads"),
+    ("com.ironsource", "Ads"),
+    ("com.vungle", "Ads"),
+    ("com.adcolony", "Ads"),
+    ("com.startapp", "Ads"),
     ("com.amazon.device.ads", "Ads"),
+    ("com.smaato", "Ads"),
+    ("com.mixpanel.android", "Tracking"),
+    ("com.amplitude.api", "Tracking"),
+    ("com.segment.analytics", "Tracking"),
+    ("com.flurry.android", "Tracking"),
+    ("com.appsflyer", "Tracking"),
+    ("com.adjust.sdk", "Tracking"),
+    ("com.braze", "Tracking"),
+    ("io.sentry", "Tracking"),
+    ("com.bugsnag.android", "Tracking"),
+    ("com.newrelic.agent", "Tracking"),
     ("com.amazon.device.iap", "NonFreeComp"),
-    ("com.google.android.play:core", "NonFreeNet"),
-    ("com.google.android.play:review", "NonFreeNet"),
+    ("com.unity3d.player", "NonFreeComp"),
+    ("com.google.android.vending.licensing", "NonFreeComp"),
+    ("com.google.android.play", "NonFreeNet"),
+    ("com.google.android.gms.gcm", "NonFreeNet"),
+    ("com.amazonaws", "NonFreeNet"),
 ];
 
 const SCAN_TEXT_EXTENSIONS: &[&str] = &[
@@ -4284,12 +4309,8 @@ const SCAN_TEXT_EXTENSIONS: &[&str] = &[
 ];
 
 fn scanner(args: ScannerArgs) -> Result<()> {
-    let source = args
-        .source
-        .canonicalize()
-        .with_context(|| format!("resolving {}", args.source.display()))?;
-    if !source.is_dir() {
-        bail!("{} is not a directory", source.display());
+    if args.source.is_none() && args.apks.is_empty() {
+        bail!("pass a source tree or at least one --apk");
     }
     let excludes: Vec<String> = args
         .excludes
@@ -4298,14 +4319,34 @@ fn scanner(args: ScannerArgs) -> Result<()> {
         .filter(|exclude| !exclude.is_empty())
         .collect();
     let mut findings = Vec::new();
-    scan_directory(
-        &source,
-        &source,
-        &excludes,
-        !args.no_binaries,
-        &mut findings,
-        0,
-    )?;
+    let mut labels = Vec::new();
+    if let Some(source) = &args.source {
+        let source = source
+            .canonicalize()
+            .with_context(|| format!("resolving {}", source.display()))?;
+        labels.push(source.display().to_string());
+        if source.is_dir() {
+            scan_directory(
+                &source,
+                &source,
+                &excludes,
+                !args.no_binaries,
+                &mut findings,
+                0,
+            )?;
+        } else if source.extension().and_then(|value| value.to_str()) == Some("apk") {
+            scan_apk(&source, &mut findings)?;
+        } else {
+            bail!("{} is neither a directory nor an APK", source.display());
+        }
+    }
+    for apk in &args.apks {
+        let apk = apk
+            .canonicalize()
+            .with_context(|| format!("resolving {}", apk.display()))?;
+        labels.push(apk.display().to_string());
+        scan_apk(&apk, &mut findings)?;
+    }
     findings.sort_by(|left, right| {
         left.path
             .cmp(&right.path)
@@ -4338,13 +4379,13 @@ fn scanner(args: ScannerArgs) -> Result<()> {
             .map(|(feature, count)| format!("{count} {feature}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let label = labels.join(", ");
         if findings.is_empty() {
-            println!("scanner: 0 finding(s) in {}", source.display());
+            println!("scanner: 0 finding(s) in {label}");
         } else {
             println!(
-                "scanner: {} finding(s) in {} ({summary})",
-                findings.len(),
-                source.display()
+                "scanner: {} finding(s) in {label} ({summary})",
+                findings.len()
             );
         }
     }
@@ -4352,6 +4393,60 @@ fn scanner(args: ScannerArgs) -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn scan_apk(path: &Path, findings: &mut Vec<ScanFinding>) -> Result<()> {
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut archive =
+        zip::ZipArchive::new(file).with_context(|| format!("reading {}", path.display()))?;
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = entry.name()?.into_owned();
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".apk") {
+            findings.push(ScanFinding {
+                anti_feature: "NonFreeAssets".to_owned(),
+                path: format!("{}!{name}", path.display()),
+                line: None,
+                signature: "embedded APK".to_owned(),
+            });
+            continue;
+        }
+        if !(lower.ends_with(".dex") || lower.ends_with(".so")) {
+            continue;
+        }
+        if entry.size() > 64 * 1024 * 1024 {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes)?;
+        for (pattern, feature) in SCAN_SIGNATURES {
+            for variant in signature_variants(pattern) {
+                let key = (name.clone(), variant.clone());
+                if seen.contains(&key) {
+                    continue;
+                }
+                if bytes
+                    .windows(variant.len())
+                    .any(|window| window == variant.as_bytes())
+                {
+                    seen.insert(key);
+                    findings.push(ScanFinding {
+                        anti_feature: (*feature).to_owned(),
+                        path: format!("{}!{name}", path.display()),
+                        line: None,
+                        signature: (*pattern).to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn signature_variants(pattern: &str) -> [String; 2] {
+    [pattern.to_owned(), pattern.replace('.', "/")]
 }
 
 fn scan_directory(
@@ -4406,6 +4501,11 @@ fn scan_directory(
                 line: None,
                 signature: "prebuilt binary".to_owned(),
             });
+            if matches!(extension.as_str(), "so" | "dex")
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                scan_binary_signatures(&relative, &bytes, findings);
+            }
             continue;
         }
         if !SCAN_TEXT_EXTENSIONS.contains(&extension.as_str()) {
@@ -4435,6 +4535,25 @@ fn scan_directory(
         }
     }
     Ok(())
+}
+
+fn scan_binary_signatures(path: &str, bytes: &[u8], findings: &mut Vec<ScanFinding>) {
+    for (pattern, feature) in SCAN_SIGNATURES {
+        for variant in signature_variants(pattern) {
+            if bytes
+                .windows(variant.len())
+                .any(|window| window == variant.as_bytes())
+            {
+                findings.push(ScanFinding {
+                    anti_feature: (*feature).to_owned(),
+                    path: path.to_owned(),
+                    line: None,
+                    signature: (*pattern).to_owned(),
+                });
+                break;
+            }
+        }
+    }
 }
 
 fn is_prebuilt_binary(name: &str, extension: &str) -> bool {
