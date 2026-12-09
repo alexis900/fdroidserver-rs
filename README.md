@@ -8,7 +8,8 @@ It is not a complete clone of `fdroidserver` yet. It implements the repository
 and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 `verify`, `search`, `lint` and `signindex` commands. See
 [coverage](#coverage), the
-[parity audit](docs/parity-audit-2.4.6.md) and the
+[parity audit](docs/parity-audit-2.4.6.md), the
+[architecture map](docs/architecture.md) and the
 [100% Rust tracking issue](https://github.com/alexis900/fdroidserver-rs/issues/1).
 
 ## Crates
