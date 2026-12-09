@@ -343,6 +343,8 @@ fn checkupdates_auto_generates_builds_and_commits() {
     let metadata_dir = work.join("metadata");
     std::fs::create_dir_all(&metadata_dir).unwrap();
     git(&work, &["init", "-q"]);
+    git(&work, &["config", "user.email", "test@example.org"]);
+    git(&work, &["config", "user.name", "Test"]);
     let app = "io.example.auto";
     metadata(
         &metadata_dir,
@@ -476,6 +478,8 @@ fn checkupdates_merge_request_pushes_appid_branch() {
         );
     };
     run(&["init", "-q"]);
+    run(&["config", "user.email", "test@example.org"]);
+    run(&["config", "user.name", "Test"]);
     run(&["add", "."]);
     run(&["commit", "-qm", "initial"]);
     assert!(
