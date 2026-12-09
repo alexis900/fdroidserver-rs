@@ -7,13 +7,13 @@ publish = false
 rust-version.workspace = true
 
 [dependencies]
+aapt2-rs = { git = "https://github.com/alexis900/aapt2-rs", branch = "main" }
 async-trait.workspace = true
 apksigner-rs = { git = "https://github.com/alexis900/apksigner-rs", branch = "main" }
 serde.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
-zip.workspace = true
 
 [lints]
 workspace = true

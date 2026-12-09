@@ -15,7 +15,8 @@ and publishing workflow, plus `update`, `build`, `install`, `deploy`, `server`,
 |---|---|
 | `fdroidserver-index` | F-Droid `index-v2`, `entry.json`, RFC 7386 diffs and `index-v1` conversion |
 | `fdroidserver-repo` | Repository materialization, atomic swap, `entry.jar` signing and verification |
-| `fdroidserver-apk` | Native AndroidManifest/resources parsing, v2/v3 signature verification and a bubblewrap sandbox |
+| `fdroidserver-apk` | APK signature verification and a bubblewrap sandbox |
+| [aapt2-rs](https://github.com/alexis900/aapt2-rs) | Native AndroidManifest.xml/`resources.arsc` parser with aapt2-like locale/density/anydpi/SDK selection (external Rust crate) |
 | `fdroidserver-build` | Isolated build-server boundary: no network, read-only root, masked home and writable source/build directories |
 | [apksigner-rs](https://github.com/alexis900/apksigner-rs) | Native APK Signature Scheme v2/v3 verifier (external Rust crate) |
 | `fdroidserver-mirror` | Mirror discovery and concurrent `index-v2.json` health checks |
@@ -536,8 +537,8 @@ cargo test --workspace
 | Mirror URLs in both indexes | Implemented |
 | Mirror health checks and multi-mirror deployment | Implemented |
 | `entry.jar` signing, snapshots, atomic swap | Implemented |
-| AndroidManifest.xml parsing without `aapt2` | Implemented |
-| `resources.arsc` reference resolution (labels/icons) | Implemented |
+| AndroidManifest.xml parsing without `aapt2` | Implemented via `aapt2-rs` |
+| `resources.arsc` label/icon resolution | Implemented via `aapt2-rs` with locale, density, anydpi and SDK scoring |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
 | APK v2/v3 signing in Rust (PEM/HSM: RSA, ECDSA P-256) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |

@@ -1,8 +1,8 @@
 //! APK inspection and signature verification.
 //!
-//! The command verifier uses the Android SDK tools (`aapt2` and `apksigner`)
-//! instead of reimplementing APK signature cryptography. It has no database or
-//! network access; callers provide a local file and a short timeout.
+//! Manifests and resources are parsed by `aapt2-rs`; APK signatures are
+//! verified natively through `apksigner-rs`, with an `apksigner` fallback for
+//! unsupported schemes. No database or network access is used.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use apksigner_rs::{SignatureError, verify_apk_signature_bytes};
 
-pub mod manifest;
-pub mod resources;
+pub use aapt2_rs as manifest;
+pub use aapt2_rs::resources;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
