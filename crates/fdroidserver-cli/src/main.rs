@@ -2771,25 +2771,14 @@ fn readmeta(args: ReadMetaArgs) -> Result<()> {
     }
     files.sort();
     let mut summaries = BTreeMap::new();
-    let mut errors = Vec::new();
     for path in files {
         let appid = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or_default()
             .to_owned();
-        match read_metadata_summary(&path) {
-            Ok(summary) => {
-                summaries.insert(appid, summary);
-            }
-            Err(error) => errors.push(format!("{}: {error:#}", path.display())),
-        }
-    }
-    if !errors.is_empty() {
-        for error in &errors {
-            eprintln!("{error}");
-        }
-        bail!("readmeta failed: {} error(s)", errors.len());
+        let summary = read_metadata_summary(&path)?;
+        summaries.insert(appid, summary);
     }
     // fdroidserver's readmeta is silent unless it finds metadata problems.
     if args.json {
@@ -2803,13 +2792,13 @@ fn read_metadata_summary(path: &Path) -> Result<MetadataSummary> {
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let value: serde_yaml::Value =
         serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    let string = |field: &str| -> Result<String> {
+    let string = |field: &str| -> String {
         value
             .get(field)
             .and_then(serde_yaml::Value::as_str)
             .filter(|text| !text.trim().is_empty())
-            .map(str::to_owned)
-            .with_context(|| format!("{}: missing {field}", path.display()))
+            .unwrap_or_default()
+            .to_owned()
     };
     let categories = value
         .get("Categories")
@@ -2833,10 +2822,10 @@ fn read_metadata_summary(path: &Path) -> Result<MetadataSummary> {
         })
         .unwrap_or_default();
     Ok(MetadataSummary {
-        name: string("Name")?,
-        summary: string("Summary")?,
-        description: string("Description")?,
-        license: string("License")?,
+        name: string("Name"),
+        summary: string("Summary"),
+        description: string("Description"),
+        license: string("License"),
         categories,
         source_code: value
             .get("SourceCode")

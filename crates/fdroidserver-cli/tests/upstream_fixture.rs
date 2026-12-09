@@ -1584,3 +1584,63 @@ fn mirror_downloads_the_same_payload_as_upstream() {
             .any(|name| name.ends_with("icons/icon.png"))
     );
 }
+
+#[test]
+fn readmeta_edge_cases_match_upstream() {
+    let Some(fdroid) = env("FDROID") else {
+        eprintln!("skipping: set FDROID");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut roots = Vec::new();
+    for name in ["up", "rs"] {
+        let root = dir.path().join(name).join("work");
+        std::fs::create_dir_all(root.join("metadata")).unwrap();
+        std::fs::write(
+            root.join("metadata/io.example.partial.yml"),
+            "Summary: Only summary\nDescription: Missing name and license\nCategories:\n  - Development\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config.yml"),
+            "repo_url: https://example.org/fdroid/repo\nrepo_name: Test\nrepo_description: Test\n",
+        )
+        .unwrap();
+        roots.push(root);
+    }
+    let upstream = &roots[0];
+    let ours = &roots[1];
+
+    let mut command = Command::new(&fdroid);
+    command
+        .args(["readmeta"])
+        .current_dir(upstream)
+        .env("LC_ALL", "C");
+    let upstream_output = command.output().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command.args(["readmeta"]).current_dir(ours);
+    let our_output = command.output().unwrap();
+    assert!(upstream_output.status.success());
+    assert!(our_output.status.success());
+    assert_eq!(upstream_output.stdout, our_output.stdout);
+    assert!(our_output.stdout.is_empty());
+
+    for root in [upstream, ours] {
+        std::fs::write(
+            root.join("metadata/io.example.broken.yml"),
+            "Name: [unterminated\n",
+        )
+        .unwrap();
+    }
+    let mut command = Command::new(&fdroid);
+    command
+        .args(["readmeta"])
+        .current_dir(upstream)
+        .env("LC_ALL", "C");
+    let upstream_output = command.output().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command.args(["readmeta"]).current_dir(ours);
+    let our_output = command.output().unwrap();
+    assert!(!upstream_output.status.success());
+    assert!(!our_output.status.success());
+}

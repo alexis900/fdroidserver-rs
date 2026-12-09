@@ -522,7 +522,7 @@ non-zero.
 rewritten metadata to the surrounding git repository unless the worktree is
 dirty (`--allow-dirty` overrides that check).
 
-`lint` validates SPDX-style license tags and categories from `config/categories.yml`, prints upstream-compatible warnings and exits non-zero on any warning; `readmeta` and `lint` are silent on success like upstream; `readmeta` accepts
+`lint` validates SPDX-style license tags and categories from `config/categories.yml`, prints upstream-compatible warnings and exits non-zero on any warning; `readmeta` only parses YAML (missing optional fields are accepted, syntax errors abort) and is silent on success like upstream; `readmeta` accepts
 `--json` as a local extension but no APPID positional argument.
 
 `--merge-request` requires exactly one APPID: it creates/checks out a branch
