@@ -67,8 +67,17 @@ fdroidserver update --repo repo --metadata metadata \
 
 It also accepts `--name`, `--description`, `--timestamp`, `--mirror`,
 `--aapt2` and `--apksigner`. `config.yml` (`repo_url`, `repo_name`,
-`repo_description`, `mirrors`) is read when present. An APK without metadata
-aborts the command.
+`repo_description`, `mirrors`) is read when present.
+
+APK management flags:
+
+- `--rename-apks`: rename each APK to `<package>_<versionCode>.apk`;
+- `--create-metadata`: write skeleton `metadata/<package>.yml` for APKs that
+  have none, then index them;
+- `--delete-unknown`: delete APKs with no metadata;
+- `--pretty`, `--clean`, `--nosign`, `--allow-disabled-algorithms`: accepted for
+  CLI compatibility (JSON is always pretty, APKs are always reprocessed,
+  `update` never signs and legacy signature algorithms are rejected).
 
 `--mirror` (repeatable) writes `repo.mirrors` in `index-v2` and the URL list in
 `index-v1` (excluding the primary address).
@@ -87,7 +96,9 @@ Supported recipe fields: `versionName`, `versionCode`, `commit`, `subdir`,
 `init`, `prebuild`, `build`, `output` and `srclibs`. Without `--source`, `Repo`
 is cloned into `build/<package>` and `commit` is checked out. `srclibs` are
 cloned into `build/srclibs/<name>` and exported as `SRCLIB_<NAME>`; `$$name$$`
-is substituted in commands.
+is substituted in commands. Existing clones are refreshed with `git fetch`
+unless `--no-refresh` is passed. (`--servergitmirror` is not an upstream build
+flag; `servergitmirrors` remains repository configuration.)
 
 The recipe sees `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` and
 `$BUILD_DIR`. Steps run with `set -eu`, so a failure aborts the build. The
@@ -594,7 +605,8 @@ cargo test --workspace
 |---|---|
 | `init` (config, layout and signing key pair) | Implemented |
 | `update` (APK + metadata YAML) | Implemented |
-| `build` (local recipes, `Repo`, `srclibs`, shell steps) | Implemented |
+| `build` (local recipes, `Repo`, `srclibs`, `--no-refresh`) | Implemented |
+| `update` (`--rename-apks`, `--create-metadata`, `--delete-unknown`, compat flags) | Implemented |
 | `publish` (sign `unsigned/` into `repo/`) | Implemented |
 | Isolated buildserver (no network, read-only root, masked home) | Implemented with bubblewrap |
 | `install` (adb) | Implemented |

@@ -98,6 +98,27 @@ struct UpdateArgs {
     /// Additional mirror URL (repeatable).
     #[arg(long = "mirror")]
     mirrors: Vec<String>,
+    /// Create skeleton metadata for APKs without it.
+    #[arg(long)]
+    create_metadata: bool,
+    /// Delete APKs that have no metadata.
+    #[arg(long)]
+    delete_unknown: bool,
+    /// Rename APKs to package_versionCode.apk.
+    #[arg(long)]
+    rename_apks: bool,
+    /// Accepted for compatibility; pretty JSON is always emitted.
+    #[arg(long)]
+    pretty: bool,
+    /// Accepted for compatibility; APKs are always reprocessed.
+    #[arg(long)]
+    clean: bool,
+    /// Accepted for compatibility; update never signs indexes.
+    #[arg(long)]
+    nosign: bool,
+    /// Accepted for compatibility; legacy signature algorithms are rejected.
+    #[arg(long)]
+    allow_disabled_algorithms: bool,
     #[arg(long, env = "FDROIDSERVER_AAPT2", default_value = "aapt2")]
     aapt2: PathBuf,
     #[arg(long, env = "FDROIDSERVER_APKSIGNER", default_value = "apksigner")]
@@ -127,6 +148,9 @@ struct BuildArgs {
     /// Disable the isolated build sandbox (requires user namespaces for the default).
     #[arg(long)]
     no_sandbox: bool,
+    /// Do not fetch the source repository before building.
+    #[arg(long)]
+    no_refresh: bool,
     /// bubblewrap binary used by the build sandbox.
     #[arg(long, env = "FDROIDSERVER_BWRAP")]
     bwrap: Option<PathBuf>,
@@ -1544,6 +1568,12 @@ async fn build(args: BuildArgs) -> Result<()> {
                     &args.build_dir,
                     &BTreeMap::new(),
                 )?;
+            }
+            if !args.no_refresh && target.join(".git").is_dir() {
+                let _ = std::process::Command::new("git")
+                    .args(["fetch", "--all", "--prune"])
+                    .current_dir(&target)
+                    .status();
             }
             if let Some(commit) = &recipe.commit {
                 run_command(&["checkout", commit], &target, &BTreeMap::new())?;
@@ -5395,6 +5425,44 @@ fn run_command(args: &[&str], workdir: &Path, env: &BTreeMap<String, String>) ->
     Ok(())
 }
 
+fn skeleton_metadata(report: &ApkReport) -> String {
+    let value = serde_yaml::Value::Mapping({
+        let mut map = serde_yaml::Mapping::new();
+        let mut set = |key: &str, value: serde_yaml::Value| {
+            map.insert(serde_yaml::Value::String(key.to_owned()), value);
+        };
+        set(
+            "Categories",
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(
+                "Uncategorized".to_owned(),
+            )]),
+        );
+        set("License", serde_yaml::Value::String("Unknown".to_owned()));
+        set(
+            "Name",
+            serde_yaml::Value::String(report.package_name.clone()),
+        );
+        set(
+            "Summary",
+            serde_yaml::Value::String(format!("Imported {}", report.package_name)),
+        );
+        set(
+            "Description",
+            serde_yaml::Value::String("TODO: describe this application.\n".to_owned()),
+        );
+        set(
+            "CurrentVersion",
+            serde_yaml::Value::String(report.version_name.clone()),
+        );
+        set(
+            "CurrentVersionCode",
+            serde_yaml::Value::Number(report.version_code.into()),
+        );
+        map
+    });
+    canonical_metadata(&serde_yaml::to_string(&value).unwrap_or_default()).unwrap_or_default()
+}
+
 async fn update(args: UpdateArgs) -> Result<()> {
     let config: Config = match std::fs::read_to_string("config.yml") {
         Ok(contents) => serde_yaml::from_str(&contents).context("parsing config.yml")?,
@@ -5442,8 +5510,32 @@ async fn update(args: UpdateArgs) -> Result<()> {
 
     let mut apps: BTreeMap<String, SourceApplication> = BTreeMap::new();
     let mut categories = BTreeSet::new();
-    for (path, report, modified) in reports {
-        let metadata_path = find_metadata(&args.metadata, &report.package_name)?;
+    for (mut path, report, mut modified) in reports {
+        if args.rename_apks {
+            let desired = format!("{}_{}.apk", report.package_name, report.version_code);
+            if path.file_name().and_then(|name| name.to_str()) != Some(desired.as_str()) {
+                let destination = args.repo.join(&desired);
+                if !destination.exists() {
+                    std::fs::rename(&path, &destination)
+                        .with_context(|| format!("renaming {}", path.display()))?;
+                    path = destination;
+                    modified = modified_millis(&path)?;
+                }
+            }
+        }
+        let mut metadata_path = find_metadata(&args.metadata, &report.package_name)?;
+        if metadata_path.is_none() && args.delete_unknown {
+            std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
+            eprintln!("deleted unknown APK {}", path.display());
+            continue;
+        }
+        if metadata_path.is_none() && args.create_metadata {
+            let skeleton = skeleton_metadata(&report);
+            let path = args.metadata.join(format!("{}.yml", report.package_name));
+            std::fs::create_dir_all(&args.metadata)?;
+            write_metadata_atomically(&path, &skeleton)?;
+            metadata_path = Some(path);
+        }
         let metadata: Metadata = match &metadata_path {
             Some(path) => serde_yaml::from_str(
                 &std::fs::read_to_string(path)

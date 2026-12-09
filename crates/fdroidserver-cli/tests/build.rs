@@ -160,6 +160,7 @@ Builds:
             &aapt2,
             "--apksigner",
             &apksigner,
+            "--no-refresh",
         ])
         .env("PATH", path)
         .env("BUILD_LEAK_TOKEN", "leaked")
