@@ -184,6 +184,9 @@ struct SignaturesArgs {
     /// Write one JSON signature file per APK to this directory.
     #[arg(long)]
     write: Option<PathBuf>,
+    /// Write <package>_<versionCode>/signer-certificate.der under this directory.
+    #[arg(long)]
+    certificates: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -1954,6 +1957,8 @@ struct ApkSignature {
     schemes: Vec<String>,
     #[serde(rename = "multipleSigners")]
     multiple_signers: bool,
+    #[serde(skip)]
+    signer_certificate: Vec<u8>,
 }
 
 fn signatures(args: SignaturesArgs) -> Result<()> {
@@ -1965,6 +1970,9 @@ fn signatures(args: SignaturesArgs) -> Result<()> {
         bail!("no APK supplied and none found in {}", args.repo.display());
     }
     if let Some(directory) = &args.write {
+        std::fs::create_dir_all(directory)?;
+    }
+    if let Some(directory) = &args.certificates {
         std::fs::create_dir_all(directory)?;
     }
     let mut signatures = Vec::new();
@@ -1982,6 +1990,7 @@ fn signatures(args: SignaturesArgs) -> Result<()> {
                 signer_sha256: signature.signer_sha256,
                 schemes: signature.schemes,
                 multiple_signers: signature.has_multiple_signers,
+                signer_certificate: signature.signer_certificate,
             })
         })();
         match result {
@@ -1994,6 +2003,16 @@ fn signatures(args: SignaturesArgs) -> Result<()> {
                         )),
                         serde_json::to_vec_pretty(&signature)?,
                     )?;
+                }
+                if let Some(directory) = &args.certificates {
+                    let certificate_dir =
+                        directory.join(format!("{}_{}", signature.package, signature.version_code));
+                    std::fs::create_dir_all(&certificate_dir)?;
+                    let certificate = certificate_dir.join("signer-certificate.der");
+                    std::fs::write(&certificate, &signature.signer_certificate)?;
+                    if !args.json {
+                        println!("certificate: {}", certificate.display());
+                    }
                 }
                 if !args.json {
                     println!(

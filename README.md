@@ -393,13 +393,16 @@ automatically.
 ```sh
 fdroidserver signatures app.apk --json
 fdroidserver signatures --repo repo --write signature-dir
+fdroidserver signatures app.apk --certificates certificate-dir
 ```
 
 Parses each APK natively, verifies its v2/v3 signature in Rust and prints the
 package, version, signer SHA-256 and scheme list. With no arguments it scans
-`repo/*.apk`; `--write` stores one JSON file per APK. APKs without a verifiable
-signature make the command exit non-zero. Extracting the certificate DER files
-that `fdroid signatures` writes into `metadata/` is not implemented yet.
+`repo/*.apk`; `--write` stores one JSON file per APK. `--certificates` writes the
+first signer's DER certificate as
+`<certificate-dir>/<package>_<versionCode>/signer-certificate.der`, matching the
+`signer-certificate.der` layout used by `fdroid signatures`. APKs without a
+verifiable signature make the command exit non-zero.
 
 ### `fdroidserver signindex`
 
@@ -528,7 +531,7 @@ cargo test --workspace
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
 | `btlog` (git-backed transparency log) | Implemented |
 | `nightly` (signed APK + metadata publishing) | Implemented |
-| `signatures` (signer SHA-256 and schemes) | Implemented |
+| `signatures` (signer SHA-256, schemes and DER export) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
 | Mirror health checks and multi-mirror deployment | Implemented |

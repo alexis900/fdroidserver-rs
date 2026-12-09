@@ -7,6 +7,34 @@ fn env(key: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
+fn der_fingerprint(path: &Path) -> String {
+    let output = Command::new("openssl")
+        .args([
+            "x509",
+            "-inform",
+            "DER",
+            "-noout",
+            "-fingerprint",
+            "-sha256",
+            "-in",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .split('=')
+        .next_back()
+        .unwrap()
+        .trim()
+        .replace(':', "")
+        .to_ascii_lowercase()
+}
+
 fn oracle_sha256(apksigner: &str, apk: &Path) -> Option<String> {
     let output = Command::new(apksigner)
         .args(["verify", "--print-certs"])
@@ -78,6 +106,32 @@ fn signatures_reports_native_signer_and_schemes() {
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&written).unwrap()).unwrap();
     assert_eq!(json["signerSha256"], expected);
+
+    let certificates = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["signatures", &apk, "--certificates"])
+        .arg(certificates.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let der = certificates
+        .path()
+        .join("io.alexis900.neolists_33/signer-certificate.der");
+    assert!(der.is_file(), "signer-certificate.der was not written");
+    assert_eq!(der_fingerprint(&der), expected);
+    assert!(
+        std::fs::metadata(&der).unwrap().len() > 512,
+        "certificate DER is too small"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("signer-certificate.der"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]
