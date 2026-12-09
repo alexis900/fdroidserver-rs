@@ -3016,7 +3016,7 @@ fn write_signer_index(
     jar.start_file("signer-index.json", options)?;
     jar.write_all(json.as_bytes())?;
     jar.finish()?;
-    apksigner_rs::jar::sign_jar_v1(
+    apksigner_rs::jar::sign_jar_v1_jarsigner(
         "signer-index.json",
         json.as_bytes(),
         key_pem,

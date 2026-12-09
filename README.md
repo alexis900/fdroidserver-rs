@@ -197,9 +197,12 @@ failure exit non-zero.
 Missing aliases are generated natively: `apksigner-rs` creates an RSA 2048 key
 and self-signed certificate from `keydname`, adds it with a `friendlyName` and
 `localKeyId`, and rewrites the PKCS#12 with a SHA-256 MAC. `keytool` can list and
-use the resulting keystore. `signer-index.jar` is signed by the native JAR
-signer rather than `jarsigner`, so its signature bytes differ even though the
-content and signature verify.
+use the resulting keystore. `signer-index.jar` is signed by the native JAR signer
+using jarsigner's conventions (`SHA1withRSA`, `SHA1-Digest` attributes and an
+eight-character signature base name), so its entries and per-entry digests
+match `jarsigner`. Byte-for-byte equality is not achievable: `jarsigner` embeds
+the current time and the JDK `Created-By` string, and two `jarsigner` runs on
+the same input already differ.
 
 When `unsigned/` exists, `verify` follows the upstream reproducible-build flow:
 it compares each `unsigned/<package>_<vercode>.apk` against the cached

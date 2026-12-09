@@ -730,6 +730,51 @@ fn publish_signs_the_same_apk_and_signer_index_as_upstream() {
             digest(&ours.join("repo").join(name))
         );
     }
+    let jar_names = |path: &Path| {
+        let file = std::fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut names: Vec<String> = (0..archive.len())
+            .map(|index| {
+                archive
+                    .by_index(index)
+                    .unwrap()
+                    .name()
+                    .unwrap()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    // jarsigner is not reproducible (current timestamps and Created-By/JDK
+    // version), so compare the signature files semantically instead of bytes.
+    let canonical = |path: &Path| {
+        let file = std::fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        ["META-INF/MANIFEST.MF", "META-INF/NEOSTORE.SF"]
+            .iter()
+            .map(|name| {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut archive.by_name(name).unwrap(), &mut text)
+                    .unwrap();
+                let text: String = text
+                    .lines()
+                    .filter(|line| {
+                        !line.starts_with("Created-By:") && !line.contains("-Digest-Manifest")
+                    })
+                    .map(|line| format!("{line}\n"))
+                    .collect();
+                (*name, text)
+            })
+            .collect::<Vec<_>>()
+    };
+    let upstream_jar = upstream.join("repo/signer-index.jar");
+    let our_jar = ours.join("repo/signer-index.jar");
+    assert_eq!(jar_names(&upstream_jar), jar_names(&our_jar));
+    assert_eq!(canonical(&upstream_jar), canonical(&our_jar));
+    apksigner_rs::v1::verify_apk_v1(&upstream_jar).unwrap();
+    apksigner_rs::v1::verify_apk_v1(&our_jar).unwrap();
+
     if let Some(jarsigner) = env("FDROIDSERVER_TEST_JARSIGNER") {
         let output = Command::new(jarsigner)
             .args(["-verify"])
