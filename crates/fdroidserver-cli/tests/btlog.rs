@@ -20,6 +20,7 @@ fn setup(dir: &Path) -> PathBuf {
     )
     .unwrap();
     std::fs::write(repo.join("app.apk"), b"not really an apk").unwrap();
+    std::fs::write(repo.join("index.xml"), b"<index></index>\n").unwrap();
 
     let stage = dir.join("stage");
     std::fs::create_dir_all(stage.join("META-INF")).unwrap();
@@ -242,6 +243,9 @@ fn btlog_polls_etags_and_logs_archive() {
     )
     .unwrap();
     std::fs::write(archive.join("index-v2.json"), index(1)).unwrap();
+    let xml = b"<index><repo timestamp=\"1\"/></index>\n";
+    std::fs::write(repo.join("index.xml"), xml).unwrap();
+    std::fs::write(archive.join("index.xml"), xml).unwrap();
 
     let log = dir.path().join("binary_transparency");
     let port = http_server(www.clone());
@@ -255,6 +259,8 @@ fn btlog_polls_etags_and_logs_archive() {
     );
     assert!(log.join("repo/index-v2.json").is_file());
     assert!(log.join("repo/index-v2.json.HTTP-headers.json").is_file());
+    assert!(log.join("repo/index.xml").is_file());
+    assert!(log.join("repo/index.xml.HTTP-headers.json").is_file());
     assert!(log.join("archive/index-v2.json").is_file());
     let count = commit_count(&log);
     assert!(count >= 2);
@@ -285,4 +291,55 @@ fn btlog_polls_etags_and_logs_archive() {
     )
     .unwrap();
     assert!(headers.get("ETag").is_some());
+}
+
+#[test]
+fn btlog_pushes_to_a_git_remote() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+    {
+        eprintln!("skipping: git is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = setup(dir.path());
+    let log = dir.path().join("binary_transparency");
+    let remote = dir.path().join("remote.git");
+    assert!(
+        Command::new("git")
+            .args(["init", "--bare", "-q"])
+            .arg(&remote)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = btlog(&repo, &log, &["--git-remote", remote.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = Command::new("git")
+        .args([
+            "--git-dir",
+            remote.to_str().unwrap(),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "HEAD",
+        ])
+        .output()
+        .unwrap();
+    assert!(tree.status.success());
+    let tree = String::from_utf8_lossy(&tree.stdout);
+    assert!(tree.contains("repo/index-v2.json"), "{tree}");
+    assert!(tree.contains("repo/index.xml"), "{tree}");
+
+    let output = btlog(&repo, &log, &["--git-remote", remote.to_str().unwrap()]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no changes"));
 }

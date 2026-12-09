@@ -276,6 +276,9 @@ struct BtlogArgs {
     /// Also log the archive section.
     #[arg(long)]
     archive: bool,
+    /// Push the log to this git remote after committing.
+    #[arg(long)]
+    git_remote: Option<String>,
     /// Show what would change without committing or writing.
     #[arg(long)]
     dry_run: bool,
@@ -4552,11 +4555,17 @@ async fn btlog(args: BtlogArgs) -> Result<()> {
         if missing_required {
             bail!("remote repository has no index-v2.json");
         }
+        if let Some(remote) = &args.git_remote {
+            push_btlog(&args.git, log, remote)?;
+        }
         println!("btlog: no changes in {}", log.display());
         return Ok(());
     }
     run_git(&args.git, log, &["add", "-A"])?;
     run_git(&args.git, log, &["commit", "-qm", "fdroid btlog"])?;
+    if let Some(remote) = &args.git_remote {
+        push_btlog(&args.git, log, remote)?;
+    }
     let commit = git_output_in(log, &args.git, &["rev-parse", "--short", "HEAD"])
         .unwrap_or_else(|| "?".to_owned());
     println!(
@@ -4578,7 +4587,13 @@ async fn fetch_btlog_section(
     std::fs::create_dir_all(section_log)?;
     std::fs::create_dir_all(cache)?;
     let mut downloaded = false;
-    for name in ["index-v2.json", "index-v1.json", "entry.json", "entry.jar"] {
+    for name in [
+        "index-v2.json",
+        "index-v1.json",
+        "entry.json",
+        "entry.jar",
+        "index.xml",
+    ] {
         let url = format!("{}/{section}/{name}", base.trim_end_matches('/'));
         let head = client
             .head(&url)
@@ -4671,6 +4686,21 @@ fn log_btlog_section(
             changed.push(name.to_owned());
         }
     }
+    for name in ["index.xml"] {
+        let file = source.join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        let destination = section.join(name);
+        if dry_run {
+            if !file_has_bytes(&destination, &bytes) {
+                changed.push(name.to_owned());
+            }
+        } else if write_if_changed(&destination, &bytes)? {
+            changed.push(name.to_owned());
+        }
+    }
     for name in ["index-v1.jar", "entry.jar"] {
         let file = source.join(name);
         if !file.is_file() {
@@ -4698,6 +4728,14 @@ fn log_btlog_section(
         changed.push("filesystemlog.json".to_owned());
     }
     Ok(changed.len())
+}
+
+fn push_btlog(git: &Path, log: &Path, remote: &str) -> Result<()> {
+    let branch = git_output_in(log, git, &["symbolic-ref", "--short", "HEAD"])
+        .unwrap_or_else(|| "main".to_owned());
+    run_git(git, log, &["push", remote, &format!("HEAD:{branch}")])?;
+    println!("btlog: pushed to {remote} ({branch})");
+    Ok(())
 }
 
 fn run_git(git: &Path, directory: &Path, args: &[&str]) -> Result<()> {

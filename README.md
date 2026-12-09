@@ -286,13 +286,14 @@ The log is initialized as a git repository and a commit is created only when
 something changed. `--dry-run` reports the files that would change without
 writing or committing. Missing `index-v2.json` exits non-zero.
 
-With `--url <base>` btlog polls `/<section>/index-v2.json`,
-`index-v1.json`, `entry.json` and `entry.jar` using `HEAD` + `ETag`, stores the
-response headers as `<file>.HTTP-headers.json` and downloads only when the ETag
-changes. Raw files are cached outside the log so unchanged sections are not
-rewritten. `--archive` also logs the `archive` section; a missing archive is
-ignored. `index.xml`, `--git-remote` push and detached signatures are still not
-implemented.
+The log also records `index.xml` (copied verbatim). With `--url <base>` btlog
+polls `/<section>/index-v2.json`, `index-v1.json`, `entry.json`, `entry.jar`
+and `index.xml` using `HEAD` + `ETag`, stores the response headers as
+`<file>.HTTP-headers.json` and downloads only when the ETag changes. Raw files
+are cached outside the log so unchanged sections are not rewritten.
+`--archive` also logs the `archive` section; a missing archive is ignored.
+`--git-remote <url>` pushes the branch after committing (and on no-op runs).
+Detached signatures are still not logged.
 
 ### `fdroidserver scanner`
 
@@ -595,7 +596,7 @@ cargo test --workspace
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local source, git URL, Flutter and React Native templates) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
-| `btlog` (git-backed, HTTP/ETag polling and archive) | Implemented |
+| `btlog` (git-backed, HTTP/ETag, archive, index.xml, git remote) | Implemented |
 | `nightly` (signed APK + metadata publishing, CI env) | Implemented |
 | Native JAR signing in NeoStore (`NativeJarSigner`) | Implemented |
 | `signatures` (signer SHA-256, schemes and DER export) | Implemented |
