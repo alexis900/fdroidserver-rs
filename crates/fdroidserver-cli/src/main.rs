@@ -3735,9 +3735,16 @@ fn parse_version_code(value: &str) -> Result<i64> {
 
 fn import_source(args: ImportArgs) -> Result<()> {
     let mut cloned = None;
+    let mut local_metadata = false;
     let source = match (&args.source, &args.url) {
         (Some(_), Some(_)) => bail!("pass a source path or --url, not both"),
-        (None, None) => bail!("a source path or --url is required"),
+        (None, None) => {
+            if !Path::new(".git").is_dir() {
+                bail!("a source path, --url or a git worktree is required");
+            }
+            local_metadata = true;
+            std::env::current_dir()?
+        }
         (Some(path), None) => path
             .canonicalize()
             .with_context(|| format!("resolving {}", path.display()))?,
@@ -3848,7 +3855,10 @@ fn import_source(args: ImportArgs) -> Result<()> {
     } else {
         version_code
     };
-    let (source_code, issue_tracker) = template_source_links(args.url.as_deref());
+    let (mut source_code, issue_tracker) = template_source_links(args.url.as_deref());
+    if source_code.is_none() {
+        source_code = template.repository.clone();
+    }
     let repo = args
         .repo
         .clone()
@@ -3868,7 +3878,11 @@ fn import_source(args: ImportArgs) -> Result<()> {
         })
         .filter(|categories: &Vec<String>| !categories.is_empty())
         .unwrap_or_else(|| vec!["Uncategorized".to_owned()]);
-    let destination = args.metadata.join(format!("{package}.yml"));
+    let destination = if local_metadata {
+        PathBuf::from(".fdroid.yml")
+    } else {
+        args.metadata.join(format!("{package}.yml"))
+    };
     if destination.exists() && !args.force {
         bail!(
             "{} already exists (use --force to overwrite)",
@@ -3915,6 +3929,24 @@ fn import_source(args: ImportArgs) -> Result<()> {
         serde_yaml::Value::String("output".to_owned()),
         serde_yaml::Value::String("app-release.apk".to_owned()),
     );
+    if source.join(".gitmodules").is_file() {
+        build.insert(
+            serde_yaml::Value::String("submodules".to_owned()),
+            serde_yaml::Value::Bool(true),
+        );
+    }
+    if project.join("jni").is_dir() {
+        build.insert(
+            serde_yaml::Value::String("buildjni".to_owned()),
+            yaml_sequence(&["yes"]),
+        );
+    }
+    if project.join("build.gradle").is_file() || project.join("build.gradle.kts").is_file() {
+        build.insert(
+            serde_yaml::Value::String("gradle".to_owned()),
+            yaml_sequence(&["yes"]),
+        );
+    }
     match template.kind {
         ImportTemplateKind::Flutter => apply_flutter_build(&mut build),
         ImportTemplateKind::ReactNative => apply_react_native_build(&mut build),
@@ -3967,6 +3999,12 @@ fn import_source(args: ImportArgs) -> Result<()> {
             serde_yaml::Value::String(issue_tracker),
         );
     }
+    if let Some(website) = &template.website {
+        app.insert(
+            serde_yaml::Value::String("Website".to_owned()),
+            serde_yaml::Value::String(website.clone()),
+        );
+    }
     if let Some(update_check_data) = &template.update_check_data {
         app.insert(
             serde_yaml::Value::String("UpdateCheckData".to_owned()),
@@ -3997,8 +4035,10 @@ fn import_source(args: ImportArgs) -> Result<()> {
     );
 
     let canonical = canonical_metadata(&serde_yaml::to_string(&serde_yaml::Value::Mapping(app))?)?;
-    std::fs::create_dir_all(&args.metadata)
-        .with_context(|| format!("creating {}", args.metadata.display()))?;
+    if !local_metadata {
+        std::fs::create_dir_all(&args.metadata)
+            .with_context(|| format!("creating {}", args.metadata.display()))?;
+    }
     write_metadata_atomically(&destination, &canonical)?;
     if let Some(temporary) = cloned {
         let target = args.build_dir.join(&package);
@@ -4035,6 +4075,8 @@ struct ImportTemplate {
     name: Option<String>,
     license: Option<String>,
     description: Option<String>,
+    website: Option<String>,
+    repository: Option<String>,
     version_name: Option<String>,
     version_code: Option<i64>,
     update_check_data: Option<String>,
@@ -4056,6 +4098,14 @@ fn detect_import_template(source: &Path) -> Result<ImportTemplate> {
             .map(str::to_owned);
         template.description = value
             .get("description")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned);
+        template.website = value
+            .get("homepage")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned);
+        template.repository = value
+            .get("repository")
             .and_then(serde_yaml::Value::as_str)
             .map(str::to_owned);
         if let Some(version) = value.get("version").and_then(serde_yaml::Value::as_str) {
@@ -4082,6 +4132,18 @@ fn detect_import_template(source: &Path) -> Result<ImportTemplate> {
         template.description = value
             .get("description")
             .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        template.website = value
+            .get("homepage")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        template.repository = value
+            .get("repository")
+            .and_then(|repository| {
+                repository
+                    .as_str()
+                    .or_else(|| repository.get("url").and_then(serde_json::Value::as_str))
+            })
             .map(str::to_owned);
     }
     Ok(template)

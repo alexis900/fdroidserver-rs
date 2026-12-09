@@ -262,7 +262,7 @@ fn import_uses_flutter_template() {
     std::fs::create_dir_all(source.join("android")).unwrap();
     std::fs::write(
         source.join("pubspec.yaml"),
-        "name: flutter_fixture\ndescription: A Flutter fixture.\nlicense: BSD-3-Clause\nversion: 2.3.4+56\n",
+        "name: flutter_fixture\ndescription: A Flutter fixture.\nlicense: BSD-3-Clause\nhomepage: https://example.org/flutter\nrepository: https://example.org/flutter.git\nversion: 2.3.4+56\n",
     )
     .unwrap();
     std::fs::write(
@@ -282,6 +282,8 @@ fn import_uses_flutter_template() {
     assert_eq!(value["Name"], "flutter_fixture");
     assert_eq!(value["License"], "BSD-3-Clause");
     assert_eq!(value["Description"], "A Flutter fixture.");
+    assert_eq!(value["Website"], "https://example.org/flutter");
+    assert_eq!(value["SourceCode"], "https://example.org/flutter.git");
     assert_eq!(value["CurrentVersion"], "2.3.4");
     assert_eq!(value["CurrentVersionCode"].as_i64(), Some(56));
     assert!(
@@ -322,7 +324,7 @@ fn import_uses_react_native_template() {
     write_fixture(&source, "");
     std::fs::write(
         source.join("package.json"),
-        "{\"name\":\"rn_fixture\",\"description\":\"A React Native fixture.\",\"license\":\"MIT\"}\n",
+        "{\"name\":\"rn_fixture\",\"description\":\"A React Native fixture.\",\"license\":\"MIT\",\"homepage\":\"https://example.org/rn\",\"repository\":{\"url\":\"https://example.org/rn.git\"}}\n",
     )
     .unwrap();
     let metadata = dir.path().join("metadata");
@@ -337,6 +339,8 @@ fn import_uses_react_native_template() {
     assert_eq!(value["Name"], "rn_fixture");
     assert_eq!(value["License"], "MIT");
     assert_eq!(value["Description"], "A React Native fixture.");
+    assert_eq!(value["Website"], "https://example.org/rn");
+    assert_eq!(value["SourceCode"], "https://example.org/rn.git");
     let build = &value["Builds"][0];
     assert_eq!(build["init"][0], "npm install --build-from-source");
     assert_eq!(build["scanignore"][0], "android/build.gradle");
@@ -348,4 +352,82 @@ fn import_uses_react_native_template() {
             .iter()
             .any(|line| line.as_str().unwrap().contains("apt-get install -y npm"))
     );
+}
+
+#[test]
+fn import_detects_gradle_jni_and_submodules() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("native");
+    write_fixture(&source, "app");
+    std::fs::create_dir_all(source.join("app/jni")).unwrap();
+    std::fs::write(
+        source.join("app/build.gradle"),
+        "plugins { id 'com.android.application' }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join(".gitmodules"),
+        "[submodule \"lib\"]\n\tpath = lib\n",
+    )
+    .unwrap();
+    let metadata = dir.path().join("metadata");
+    let output = import(&source, &metadata, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = metadata_value(&metadata, "io.example.fixture");
+    let build = &value["Builds"][0];
+    assert_eq!(build["buildjni"][0], "yes");
+    assert_eq!(build["gradle"][0], "yes");
+    assert_eq!(build["submodules"], true);
+}
+
+#[test]
+fn import_writes_fdroid_yml_for_a_git_worktree() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+    {
+        eprintln!("skipping: git is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write_fixture(dir.path(), "");
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.org")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.org")
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run(&["init", "-q"]);
+    run(&["add", "."]);
+    run(&["commit", "-qm", "fixture"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .arg("import")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir.path().join(".fdroid.yml").is_file());
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(dir.path().join(".fdroid.yml")).unwrap())
+            .unwrap();
+    assert_eq!(value["Repo"], dir.path().to_str().unwrap());
 }

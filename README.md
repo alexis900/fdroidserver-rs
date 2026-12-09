@@ -351,13 +351,18 @@ or a git URL (`--url`, optional `--rev`; the clone is kept in
 
 Templates are detected automatically:
 
-- **Flutter** (`pubspec.yaml`): name, description, license and
-  `version: x.y.z+N`; generates `srclibs: [flutter@stable]`, the Flutter
-  prebuild/build commands, `output`, `scandelete: [.pub-cache]` and
+- **Flutter** (`pubspec.yaml`): name, description, license, `homepage`,
+  `repository` and `version: x.y.z+N`; generates `srclibs: [flutter@stable]`,
+  the Flutter prebuild/build commands, `output`, `scandelete: [.pub-cache]` and
   `UpdateCheckData` for pubspec versions.
-- **React Native** (`package.json`): name, description and license; generates
-  `sudo`, `init: npm install --build-from-source`, `scanignore` and
-  `scandelete: [node_modules]`.
+- **React Native** (`package.json`): name, description, license, `homepage` and
+  `repository`; generates `sudo`, `init: npm install --build-from-source`,
+  `scanignore` and `scandelete: [node_modules]`.
+
+Gradle projects get `gradle: [yes]`, `jni/` adds `buildjni: [yes]` and a
+`.gitmodules` file adds `submodules: true`. Running `import` inside a git
+worktree without a source path writes `.fdroid.yml` instead of
+`metadata/<package>.yml`, using the repository origin.
 
 `--repo`, `--repo-type`, `--license`, `--categories`, `--subdir`, `--rev`,
 `--build-dir`, `--no-disable` and `--force` are available. Files are written in
@@ -602,7 +607,7 @@ cargo test --workspace
 | `mirror` (indexes, APKs, hash verification, archive/logs/signatures/src) | Implemented |
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
-| `import` (local source, git URL, Flutter and React Native templates) | Implemented |
+| `import` (local/URL/templates, gradle/jni/submodules, `.fdroid.yml`) | Implemented |
 | `scanner` (extended signatures, APK/DEX/SO and binaries) | Implemented |
 | `btlog` (git-backed, HTTP/ETag, archive, index.xml, git remote) | Implemented |
 | `nightly` (signed APK + metadata publishing, CI env) | Implemented |
