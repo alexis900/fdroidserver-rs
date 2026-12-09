@@ -542,9 +542,19 @@ struct SignApkArgs {
     #[arg(long)]
     output: PathBuf,
     #[arg(long, env = "FDROIDSERVER_REPO_KEY")]
-    key: PathBuf,
+    key: Option<PathBuf>,
     #[arg(long, env = "FDROIDSERVER_REPO_CERT")]
-    cert: PathBuf,
+    cert: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_HSM_MODULE")]
+    hsm_module: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_HSM_TOKEN")]
+    hsm_token: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_PIN")]
+    hsm_pin: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_KEY")]
+    hsm_key: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_CERT")]
+    hsm_cert: Option<PathBuf>,
     #[arg(long, default_value_t = 26)]
     min_sdk: u32,
     #[arg(long, default_value = "fdroidserver-rs")]
@@ -644,13 +654,53 @@ async fn main() -> Result<()> {
 }
 
 fn signapk(args: SignApkArgs) -> Result<()> {
+    let use_hsm = args.key.is_none() && args.cert.is_none();
+    if use_hsm
+        && let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
+            &args.hsm_module,
+            &args.hsm_token,
+            &args.hsm_pin,
+            &args.hsm_key,
+            &args.hsm_cert,
+        )
+    {
+        let cert_pem =
+            std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
+        let signer = apksigner_rs::hsm::HsmSigner::open(
+            module.to_str().unwrap_or_default(),
+            token,
+            pin,
+            key_label,
+            &cert_pem,
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        apksigner_rs::sign::sign_apk_v2_v3_with_signer(
+            &args.input,
+            &args.output,
+            &signer,
+            signer.certificate_der(),
+            args.min_sdk,
+        )
+        .context("signing APK with the HSM")?;
+        println!(
+            "signed {} -> {} with HSM ({})",
+            args.input.display(),
+            args.output.display(),
+            if signer.is_ecdsa() {
+                "ECDSA P-256"
+            } else {
+                "RSA"
+            }
+        );
+        return Ok(());
+    }
+    let key = args.key.context("--key/--cert or --hsm-* is required")?;
+    let cert = args.cert.context("--key/--cert or --hsm-* is required")?;
     apksigner_rs::sign::sign_apk_v1_v2_v3(
         &args.input,
         &args.output,
-        &std::fs::read_to_string(&args.key)
-            .with_context(|| format!("reading {}", args.key.display()))?,
-        &std::fs::read_to_string(&args.cert)
-            .with_context(|| format!("reading {}", args.cert.display()))?,
+        &std::fs::read_to_string(&key).with_context(|| format!("reading {}", key.display()))?,
+        &std::fs::read_to_string(&cert).with_context(|| format!("reading {}", cert.display()))?,
         &args.key_alias,
         args.min_sdk,
     )
@@ -672,13 +722,16 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
         bail!("entry.json does not match index-v2.json");
     }
     let jar = args.repo.join("entry.jar");
-    if let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
-        &args.hsm_module,
-        &args.hsm_token,
-        &args.hsm_pin,
-        &args.hsm_key,
-        &args.hsm_cert,
-    ) {
+    let use_hsm = args.key.is_none() && args.cert.is_none() && args.keystore.is_none();
+    if use_hsm
+        && let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
+            &args.hsm_module,
+            &args.hsm_token,
+            &args.hsm_pin,
+            &args.hsm_key,
+            &args.hsm_cert,
+        )
+    {
         let cert_pem =
             std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
         let signer = apksigner_rs::hsm::HsmSigner::open(

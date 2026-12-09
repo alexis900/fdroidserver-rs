@@ -41,52 +41,55 @@ fn main() -> Result<()> {
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
         .context("restricting signer socket permissions")?;
 
-    let signer: Arc<dyn JarSigner> =
-        if let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
+    let prefer_pem = pem_key.is_some()
+        || pem_cert.is_some()
+        || std::env::var_os("FDROIDSERVER_REPO_KEYSTORE").is_some();
+    let signer: Arc<dyn JarSigner> = if !prefer_pem
+        && let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
             path("FDROIDSERVER_HSM_MODULE"),
             std::env::var("FDROIDSERVER_HSM_TOKEN").ok(),
             std::env::var("FDROIDSERVER_HSM_PIN").ok(),
             std::env::var("FDROIDSERVER_HSM_KEY").ok(),
             path("FDROIDSERVER_HSM_CERT"),
         ) {
-            let cert_pem = std::fs::read_to_string(cert)?;
-            Arc::new(HsmJarSigner {
-                inner: std::sync::Mutex::new(
-                    apksigner_rs::hsm::HsmSigner::open(
-                        module.to_str().unwrap_or_default(),
-                        &token,
-                        &pin,
-                        &key_label,
-                        &cert_pem,
-                    )
-                    .map_err(|error| anyhow::anyhow!(error.to_string()))?,
-                ),
+        let cert_pem = std::fs::read_to_string(cert)?;
+        Arc::new(HsmJarSigner {
+            inner: std::sync::Mutex::new(
+                apksigner_rs::hsm::HsmSigner::open(
+                    module.to_str().unwrap_or_default(),
+                    &token,
+                    &pin,
+                    &key_label,
+                    &cert_pem,
+                )
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?,
+            ),
+            alias: key_alias,
+        })
+    } else {
+        match (pem_key, pem_cert) {
+            (Some(key), Some(cert)) => Arc::new(PemJarSigner {
+                key: std::fs::read_to_string(key)?,
+                cert: std::fs::read_to_string(cert)?,
                 alias: key_alias,
-            })
-        } else {
-            match (pem_key, pem_cert) {
-                (Some(key), Some(cert)) => Arc::new(PemJarSigner {
-                    key: std::fs::read_to_string(key)?,
-                    cert: std::fs::read_to_string(cert)?,
+            }),
+            _ => {
+                let keystore = path("FDROIDSERVER_REPO_KEYSTORE").context(
+                    "FDROIDSERVER_REPO_KEYSTORE or FDROIDSERVER_REPO_KEY/CERT is required",
+                )?;
+                let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
+                    .context("FDROIDSERVER_REPO_STOREPASS is required")?;
+                let identity =
+                    apksigner_rs::pkcs12::load_pkcs12(&std::fs::read(keystore)?, &storepass)
+                        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                Arc::new(PemJarSigner {
+                    key: identity.key_pem(),
+                    cert: identity.cert_pem(),
                     alias: key_alias,
-                }),
-                _ => {
-                    let keystore = path("FDROIDSERVER_REPO_KEYSTORE").context(
-                        "FDROIDSERVER_REPO_KEYSTORE or FDROIDSERVER_REPO_KEY/CERT is required",
-                    )?;
-                    let storepass = std::env::var("FDROIDSERVER_REPO_STOREPASS")
-                        .context("FDROIDSERVER_REPO_STOREPASS is required")?;
-                    let identity =
-                        apksigner_rs::pkcs12::load_pkcs12(&std::fs::read(keystore)?, &storepass)
-                            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-                    Arc::new(PemJarSigner {
-                        key: identity.key_pem(),
-                        cert: identity.cert_pem(),
-                        alias: key_alias,
-                    })
-                }
+                })
             }
-        };
+        }
+    };
     eprintln!("fdroidserver-signer listening on {}", socket.display());
     serve_signer(listener, signer).context("serving signing requests")
 }

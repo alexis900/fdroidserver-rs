@@ -425,11 +425,19 @@ Signs an APK with JAR v1 and APK Signature Scheme v2/v3 in Rust:
 ```sh
 fdroidserver signapk --input unsigned.apk --output signed.apk \
   --key key.pem --cert cert.pem --min-sdk 26
+
+fdroidserver signapk --input unsigned.apk --output signed.apk \
+  --hsm-module /usr/lib/softhsm/libsofthsm2.so --hsm-token token \
+  --hsm-pin 1234 --hsm-key repo-key --hsm-cert cert.pem
 ```
 
-It rebuilds the ZIP with `META-INF/MANIFEST.MF`, `.SF` and `.RSA` signatures for
-all entries, then inserts the v2/v3 APK Signing Block and computes the content
-digest in Rust.
+With a PEM key it rebuilds the ZIP with `META-INF/MANIFEST.MF`, `.SF` and
+`.RSA`/`.EC` signatures for all entries, then inserts the v2/v3 APK Signing
+Block and computes the content digest in Rust.
+
+With `--hsm-*` the APK is signed directly from a PKCS#11 token: APK v2/v3 only
+(`minSdk` 24+), RSA or ECDSA P-256, with the private key never leaving the HSM.
+The same `apksigner-rs` path signs JARs with RSA or ECDSA from the token.
 
 ## Environment variables
 
@@ -445,11 +453,11 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex, publish | key alias |
 | `FDROIDSERVER_REPO_KEY` | signer, signindex, publish | PKCS#8 PEM private key (Rust signing) |
 | `FDROIDSERVER_REPO_CERT` | signer, signindex, publish | PEM certificate (Rust signing) |
-| `FDROIDSERVER_HSM_MODULE` | signer, signindex | PKCS#11 module (.so) |
-| `FDROIDSERVER_HSM_TOKEN` | signer, signindex | token label |
-| `FDROIDSERVER_HSM_PIN` | signer, signindex | user PIN |
-| `FDROIDSERVER_HSM_KEY` | signer, signindex | private key label |
-| `FDROIDSERVER_HSM_CERT` | signer, signindex | certificate PEM |
+| `FDROIDSERVER_HSM_MODULE` | signer, signindex, signapk | PKCS#11 module (.so) |
+| `FDROIDSERVER_HSM_TOKEN` | signer, signindex, signapk | token label |
+| `FDROIDSERVER_HSM_PIN` | signer, signindex, signapk | user PIN |
+| `FDROIDSERVER_HSM_KEY` | signer, signindex, signapk | private key label |
+| `FDROIDSERVER_HSM_CERT` | signer, signindex, signapk | certificate PEM |
 | `FDROIDSERVER_ADB_SERVER` | install | ADB server address |
 | `FDROIDSERVER_MIRROR_TIMEOUT` | deploy, server | mirror probe timeout in seconds |
 | `FDROIDSERVER_GIT` | checkupdates | git binary for `Tags` mode |
@@ -528,11 +536,11 @@ cargo test --workspace
 | AndroidManifest.xml parsing without `aapt2` | Implemented |
 | `resources.arsc` reference resolution (labels/icons) | Implemented |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
-| APK v2/v3 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
+| APK v2/v3 signing in Rust (PEM/HSM: RSA, ECDSA P-256) | Implemented via `apksigner-rs` |
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
-| HSM/PKCS#11 signing in Rust | Implemented and tested with SoftHSM |
+| HSM/PKCS#11 signing in Rust (JAR + APK, RSA + ECDSA P-256) | Implemented and tested with SoftHSM |
 | Full fdroidserver CLI parity | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
