@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use fdroidserver_repo::signer::{SocketJarSigner, serve_signer};
 use fdroidserver_repo::{
-    CommandJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
+    NativeJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
     SourceRelease, SourceRepository, build_repository_spec, keytool_fingerprint, materialize,
     verify_snapshot,
 };
@@ -24,25 +24,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 #[test]
 fn publication_signs_through_the_unix_socket() {
-    let (Some(keystore), Some(storepass), Some(alias), Some(apksigner), Some(keytool)) = (
+    let (Some(keystore), Some(storepass), Some(alias), Some(keytool)) = (
         env("FDROIDSERVER_TEST_KEYSTORE"),
         env("FDROIDSERVER_TEST_STOREPASS"),
         env("FDROIDSERVER_TEST_KEY_ALIAS"),
-        env("FDROIDSERVER_APKSIGNER"),
         env("FDROIDSERVER_KEYTOOL"),
     ) else {
-        eprintln!("skipping: keystore, apksigner or keytool env is not set");
+        eprintln!("skipping: keystore or keytool env is not set");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("signer.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let server_signer: Arc<dyn fdroidserver_repo::JarSigner> = Arc::new(CommandJarSigner {
-        apksigner: PathBuf::from(apksigner),
-        keystore: PathBuf::from(keystore),
-        storepass,
-        key_alias: alias,
-    });
+    let server_signer: Arc<dyn fdroidserver_repo::JarSigner> = Arc::new(
+        NativeJarSigner::from_pkcs12(&PathBuf::from(keystore), &storepass, alias).unwrap(),
+    );
     let handle = std::thread::spawn(move || serve_signer(listener, server_signer));
 
     let apk = b"socket-signed-apk";

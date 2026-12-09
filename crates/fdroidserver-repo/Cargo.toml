@@ -7,6 +7,7 @@ publish = false
 rust-version.workspace = true
 
 [dependencies]
+apksigner-rs = { git = "https://github.com/alexis900/apksigner-rs", branch = "main" }
 fdroidserver-index = { path = "../fdroidserver-index" }
 base64.workspace = true
 cms = { version = "0.2.3", features = ["std"] }

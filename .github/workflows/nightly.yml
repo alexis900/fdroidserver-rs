@@ -1,0 +1,21 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Rust purity
+        run: cargo run -q -p purity-check -- --root .
+      - name: Nightly and HSM tests
+        run: cargo test --workspace
+      - name: Nightly CI metadata smoke test
+        run: cargo test -p fdroidserver-cli --test nightly

@@ -255,6 +255,9 @@ struct NightlyArgs {
     /// Build metadata without signing or writing files.
     #[arg(long)]
     dry_run: bool,
+    /// Derive SourceCode/IssueTracker from GitHub/GitLab CI environment.
+    #[arg(long)]
+    ci: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -1532,14 +1535,13 @@ async fn build(args: BuildArgs) -> Result<()> {
             if !target.exists() {
                 std::fs::create_dir_all(&args.build_dir)?;
                 run_command(
-                    "git",
                     &["clone", repo_url, target.to_str().context("build path")?],
                     &args.build_dir,
                     &BTreeMap::new(),
                 )?;
             }
             if let Some(commit) = &recipe.commit {
-                run_command("git", &["checkout", commit], &target, &BTreeMap::new())?;
+                run_command(&["checkout", commit], &target, &BTreeMap::new())?;
             }
             target
         }
@@ -1580,14 +1582,13 @@ async fn build(args: BuildArgs) -> Result<()> {
         if !dir.exists() {
             std::fs::create_dir_all(args.build_dir.join("srclibs"))?;
             run_command(
-                "git",
                 &["clone", repo_url, dir.to_str().context("srclib path")?],
                 &args.build_dir,
                 &BTreeMap::new(),
             )?;
         }
         if let Some(revision) = revision {
-            run_command("git", &["checkout", revision], &dir, &BTreeMap::new())?;
+            run_command(&["checkout", revision], &dir, &BTreeMap::new())?;
         }
         env.insert(
             format!("SRCLIB_{}", name.to_ascii_uppercase().replace('-', "_")),
@@ -4846,6 +4847,24 @@ fn collect_repo_files(
     Ok(())
 }
 
+fn ci_repository() -> Option<String> {
+    if let Ok(repository) = std::env::var("GITHUB_REPOSITORY")
+        && !repository.trim().is_empty()
+    {
+        let server =
+            std::env::var("GITHUB_SERVER_URL").unwrap_or_else(|_| "https://github.com".to_owned());
+        return Some(format!(
+            "{}/{}",
+            server.trim_end_matches('/'),
+            repository.trim()
+        ));
+    }
+    std::env::var("CI_PROJECT_URL")
+        .ok()
+        .map(|url| url.trim_end_matches('/').to_owned())
+        .filter(|url| !url.is_empty())
+}
+
 fn nightly(args: NightlyArgs) -> Result<()> {
     let info = fdroidserver_apk::manifest::parse_apk(&args.apk)
         .with_context(|| format!("reading {}", args.apk.display()))?;
@@ -4915,6 +4934,7 @@ fn nightly(args: NightlyArgs) -> Result<()> {
             "nightly versionCode {version_code} must be greater than CurrentVersionCode {current_code}"
         );
     }
+    let ci_repository = args.ci.then(ci_repository).flatten();
     let name = args
         .name
         .clone()
@@ -4934,7 +4954,12 @@ fn nightly(args: NightlyArgs) -> Result<()> {
                 .and_then(serde_yaml::Value::as_str)
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| format!("Nightly build of {}", info.package_name));
+        .unwrap_or_else(|| {
+            format!(
+                "Nightly build of {}",
+                ci_repository.as_deref().unwrap_or(&info.package_name)
+            )
+        });
     let description = args.description.clone().or_else(|| {
         mapping
             .get(serde_yaml::Value::String("Description".to_owned()))
@@ -4960,18 +4985,26 @@ fn nightly(args: NightlyArgs) -> Result<()> {
     if !categories.iter().any(|category| category == "nightly") {
         categories.push("nightly".to_owned());
     }
-    let source_code = args.source_code.clone().or_else(|| {
-        mapping
-            .get(serde_yaml::Value::String("SourceCode".to_owned()))
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::to_owned)
-    });
-    let issue_tracker = args.issue_tracker.clone().or_else(|| {
-        mapping
-            .get(serde_yaml::Value::String("IssueTracker".to_owned()))
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::to_owned)
-    });
+    let source_code = args
+        .source_code
+        .clone()
+        .or_else(|| ci_repository.clone())
+        .or_else(|| {
+            mapping
+                .get(serde_yaml::Value::String("SourceCode".to_owned()))
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+        });
+    let issue_tracker = args
+        .issue_tracker
+        .clone()
+        .or_else(|| ci_repository.as_ref().map(|base| format!("{base}/issues")))
+        .or_else(|| {
+            mapping
+                .get(serde_yaml::Value::String("IssueTracker".to_owned()))
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+        });
 
     mapping.insert(
         serde_yaml::Value::String("Categories".to_owned()),
@@ -5130,20 +5163,15 @@ fn run_script(
     Ok(())
 }
 
-fn run_command(
-    program: &str,
-    args: &[&str],
-    workdir: &Path,
-    env: &BTreeMap<String, String>,
-) -> Result<()> {
-    let status = std::process::Command::new(program)
+fn run_command(args: &[&str], workdir: &Path, env: &BTreeMap<String, String>) -> Result<()> {
+    let status = std::process::Command::new("git")
         .args(args)
         .current_dir(workdir)
         .envs(env)
         .status()
-        .with_context(|| format!("running {program}"))?;
+        .with_context(|| "running git")?;
     if !status.success() {
-        bail!("{program} failed with {status}");
+        bail!("git failed with {status}");
     }
     Ok(())
 }

@@ -1,11 +1,10 @@
 //! APK inspection and signature verification.
 //!
 //! Manifests and resources are parsed by `aapt2-rs`; APK signatures are
-//! verified natively through `apksigner-rs`, with an `apksigner` fallback for
-//! unsupported schemes. No database or network access is used.
+//! verified natively through `apksigner-rs`. No external process, database or
+//! network access is used.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use apksigner_rs::{SignatureError, verify_apk_signature_bytes};
@@ -60,52 +59,19 @@ pub trait ApkVerifier: Send + Sync {
 }
 
 #[derive(Debug, Clone)]
-enum Sandbox {
-    /// Runs tools inside a bubblewrap namespace with no network, a read-only
-    /// root and a private writable `/tmp`.
-    Bwrap(PathBuf),
-    /// Only for controlled environments without user namespaces.
-    None,
-}
-
-impl Sandbox {
-    fn from_env() -> Self {
-        let mode = std::env::var("FDROIDSERVER_APK_SANDBOX").unwrap_or_default();
-        if matches!(mode.as_str(), "off" | "none" | "0") {
-            return Self::None;
-        }
-        let bwrap = std::env::var_os("FDROIDSERVER_BWRAP")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("bwrap"));
-        Self::Bwrap(resolve_tool(bwrap))
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct CommandApkVerifier {
-    apksigner: PathBuf,
-    timeout: Duration,
-    sandbox: Sandbox,
+    _timeout: Duration,
 }
 
 impl CommandApkVerifier {
-    /// The first argument is kept for API compatibility; manifests are parsed
-    /// natively and `aapt2` is no longer executed.
-    pub fn new(_aapt2: PathBuf, apksigner: PathBuf, timeout: Duration) -> Self {
-        Self {
-            apksigner: resolve_tool(apksigner),
-            timeout,
-            sandbox: Sandbox::from_env(),
-        }
+    /// The tool arguments are kept for API compatibility; manifests and
+    /// signatures are parsed natively and no external tool is executed.
+    pub fn new(_aapt2: PathBuf, _apksigner: PathBuf, timeout: Duration) -> Self {
+        Self { _timeout: timeout }
     }
 
-    /// Overrides the sandbox. `None` disables it and must only be used in
-    /// controlled environments.
-    pub fn with_sandbox(mut self, bwrap: Option<PathBuf>) -> Self {
-        self.sandbox = match bwrap {
-            Some(path) => Sandbox::Bwrap(resolve_tool(path)),
-            None => Sandbox::None,
-        };
+    /// Kept for API compatibility; verification is always native.
+    pub fn with_sandbox(self, _bwrap: Option<PathBuf>) -> Self {
         self
     }
 
@@ -120,102 +86,11 @@ impl CommandApkVerifier {
                 native.schemes,
                 native.has_multiple_signers,
             )),
-            Err(SignatureError::Unsupported(_)) => {
-                let signature = self
-                    .run(
-                        &self.apksigner,
-                        &["verify", "--print-certs", "--verbose"],
-                        path,
-                    )
-                    .await?;
-                let (signer, schemes) = parse_signature_text(&signature)?;
-                Ok(report_from_manifest(info, signer, schemes, false))
-            }
+            Err(SignatureError::Unsupported(algorithm)) => Err(ApkError::Invalid(format!(
+                "unsupported APK signature algorithm {algorithm:#x}"
+            ))),
             Err(error) => Err(ApkError::Invalid(error.to_string())),
         }
-    }
-
-    async fn run(&self, program: &Path, prefix: &[&str], path: &Path) -> Result<String, ApkError> {
-        let mut tool_args: Vec<String> = prefix.iter().map(|item| (*item).to_owned()).collect();
-        let (program, args) = match &self.sandbox {
-            Sandbox::None => {
-                tool_args.push(path.to_string_lossy().into_owned());
-                (program.to_path_buf(), tool_args)
-            }
-            Sandbox::Bwrap(bwrap) => {
-                let parent = path
-                    .parent()
-                    .ok_or_else(|| ApkError::Invalid("APK path has no parent".to_owned()))?;
-                let file = path
-                    .file_name()
-                    .ok_or_else(|| ApkError::Invalid("APK path has no file name".to_owned()))?;
-                let mut args = vec![
-                    "--unshare-all".to_owned(),
-                    "--die-with-parent".to_owned(),
-                    "--new-session".to_owned(),
-                    "--cap-drop".to_owned(),
-                    "ALL".to_owned(),
-                    "--clearenv".to_owned(),
-                    "--ro-bind".to_owned(),
-                    "/".to_owned(),
-                    "/".to_owned(),
-                    "--dev".to_owned(),
-                    "/dev".to_owned(),
-                    "--proc".to_owned(),
-                    "/proc".to_owned(),
-                    "--tmpfs".to_owned(),
-                    "/run".to_owned(),
-                    "--tmpfs".to_owned(),
-                    "/tmp".to_owned(),
-                    "--dir".to_owned(),
-                    "/tmp/verify".to_owned(),
-                    "--ro-bind".to_owned(),
-                    parent.to_string_lossy().into_owned(),
-                    "/tmp/verify".to_owned(),
-                    "--setenv".to_owned(),
-                    "PATH".to_owned(),
-                    "/usr/bin:/bin".to_owned(),
-                    "--setenv".to_owned(),
-                    "TMPDIR".to_owned(),
-                    "/tmp".to_owned(),
-                    "--chdir".to_owned(),
-                    "/tmp".to_owned(),
-                ];
-                if let Ok(java_home) = std::env::var("JAVA_HOME")
-                    && !java_home.is_empty()
-                {
-                    args.extend(["--setenv".to_owned(), "JAVA_HOME".to_owned(), java_home]);
-                }
-                args.push("--".to_owned());
-                args.push(program.to_string_lossy().into_owned());
-                args.extend(tool_args);
-                args.push(format!("/tmp/verify/{}", file.to_string_lossy()));
-                (bwrap.clone(), args)
-            }
-        };
-        let future = tokio::process::Command::new(&program)
-            .args(args)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output();
-        let output = tokio::time::timeout(self.timeout, future)
-            .await
-            .map_err(|_| ApkError::Timeout)??;
-        if !output.status.success() {
-            return Err(ApkError::Tool(format!(
-                "{} failed: {}{}",
-                program.display(),
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
     }
 }
 
@@ -262,45 +137,4 @@ fn report_from_manifest(
         signature_schemes,
         verified_at: OffsetDateTime::now_utc(),
     }
-}
-
-fn parse_signature_text(signature: &str) -> Result<(String, Vec<String>), ApkError> {
-    let signer = signature
-        .lines()
-        .find_map(|line| line.strip_prefix("Signer #1 certificate SHA-256 digest: "))
-        .map(str::trim)
-        .map(str::to_owned)
-        .ok_or_else(|| ApkError::Invalid("no signer certificate".to_owned()))?;
-    if signature.lines().any(|line| line.starts_with("Signer #2")) {
-        return Err(ApkError::Invalid("APK has multiple signers".to_owned()));
-    }
-    let mut schemes = Vec::new();
-    if signature.contains("Verified using v2 scheme (APK Signature Scheme v2): true") {
-        schemes.push("v2".to_owned());
-    }
-    if signature.contains("Verified using v3 scheme (APK Signature Scheme v3): true") {
-        schemes.push("v3".to_owned());
-    }
-    if schemes.is_empty() {
-        return Err(ApkError::Invalid(
-            "APK must be signed with signature scheme v2 or v3".to_owned(),
-        ));
-    }
-    Ok((signer, schemes))
-}
-
-fn resolve_tool(tool: PathBuf) -> PathBuf {
-    if tool.components().count() > 1 {
-        return tool;
-    }
-    let Some(path) = std::env::var_os("PATH") else {
-        return tool;
-    };
-    for directory in std::env::split_paths(&path) {
-        let candidate = directory.join(&tool);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    tool
 }

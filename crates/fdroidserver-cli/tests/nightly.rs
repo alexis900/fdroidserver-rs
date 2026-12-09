@@ -151,3 +151,51 @@ fn nightly_publishes_signed_apks_and_metadata() {
         Some(second)
     );
 }
+
+#[test]
+fn nightly_ci_derives_source_and_issue_links() {
+    let (Some(apk), Some(keystore), Some(storepass), Some(alias)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+    ) else {
+        eprintln!("skipping: APK or keystore env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .arg("nightly")
+        .args(["--apk", &apk])
+        .args(["--metadata", dir.path().join("metadata").to_str().unwrap()])
+        .args(["--repo", dir.path().join("repo").to_str().unwrap()])
+        .args(["--version-code", "2026120901"])
+        .arg("--ci")
+        .args(["--keystore", &keystore, "--storepass", &storepass])
+        .args(["--key-alias", &alias])
+        .env("GITHUB_REPOSITORY", "alexis900/example")
+        .env("GITHUB_SERVER_URL", "https://github.com")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_yaml::Value = serde_yaml::from_str(
+        &std::fs::read_to_string(dir.path().join("metadata/io.alexis900.neolists.yml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(value["SourceCode"], "https://github.com/alexis900/example");
+    assert_eq!(
+        value["IssueTracker"],
+        "https://github.com/alexis900/example/issues"
+    );
+    assert!(
+        value["Summary"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/alexis900/example")
+    );
+}

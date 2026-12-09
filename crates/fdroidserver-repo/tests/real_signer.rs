@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fdroidserver_repo::{
-    CommandJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
+    NativeJarSigner, SourceApplication, SourceCategory, SourceChannel, SourceLocalization,
     SourceRelease, SourceRepository, build_repository_spec, keytool_fingerprint, materialize,
     verify_snapshot,
 };
@@ -22,15 +22,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn signs_entry_jar_with_apksigner_and_verifies_with_keytool() {
-    let (Some(keystore), Some(storepass), Some(alias), Some(apksigner), Some(keytool)) = (
+fn signs_entry_jar_natively_and_verifies_with_keytool() {
+    let (Some(keystore), Some(storepass), Some(alias), Some(keytool)) = (
         env("FDROIDSERVER_TEST_KEYSTORE"),
         env("FDROIDSERVER_TEST_STOREPASS"),
         env("FDROIDSERVER_TEST_KEY_ALIAS"),
-        env("FDROIDSERVER_APKSIGNER"),
         env("FDROIDSERVER_KEYTOOL"),
     ) else {
-        eprintln!("skipping: keystore, apksigner or keytool env is not set");
+        eprintln!("skipping: keystore or keytool env is not set");
         return;
     };
     let apk = b"signed-apk-placeholder";
@@ -93,12 +92,9 @@ fn signs_entry_jar_with_apksigner_and_verifies_with_keytool() {
     .unwrap();
     let mut blobs = BTreeMap::new();
     blobs.insert(sha256_hex(apk), apk.to_vec());
-    let signer = Arc::new(CommandJarSigner {
-        apksigner: PathBuf::from(apksigner),
-        keystore: PathBuf::from(keystore),
-        storepass,
-        key_alias: alias,
-    });
+    let signer = Arc::new(
+        NativeJarSigner::from_pkcs12(&PathBuf::from(keystore), &storepass, alias).unwrap(),
+    );
     let dir = tempfile::tempdir().unwrap();
     let destination = dir.path().join("repo");
     let output = materialize(spec, &blobs, &destination, signer.as_ref()).unwrap();

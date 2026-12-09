@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fdroidserver_index::{
@@ -152,54 +151,60 @@ pub trait JarSigner: Send + Sync {
     fn sign(&self, jar: &Path) -> Result<(), RepoError>;
 }
 
-/// Signs `entry.jar` with the Android SDK `apksigner`, using the same v1-only
-/// scheme as fdroidserver so F-Droid clients accept it.
+/// Signs `entry.jar` natively with `apksigner-rs`.
 #[derive(Debug, Clone)]
-pub struct CommandJarSigner {
-    pub apksigner: PathBuf,
-    pub keystore: PathBuf,
-    pub storepass: String,
-    pub key_alias: String,
+pub struct NativeJarSigner {
+    key_pem: String,
+    cert_pem: String,
+    alias: String,
 }
 
-impl JarSigner for CommandJarSigner {
-    fn sign(&self, jar: &Path) -> Result<(), RepoError> {
-        let pass = format!("pass:{}", self.storepass);
-        let output = Command::new(&self.apksigner)
-            .args([
-                "sign",
-                "--min-sdk-version",
-                "23",
-                "--max-sdk-version",
-                "24",
-                "--v1-signing-enabled",
-                "true",
-                "--v2-signing-enabled",
-                "false",
-                "--v3-signing-enabled",
-                "false",
-                "--v4-signing-enabled",
-                "false",
-                "--ks",
-                self.keystore.to_str().unwrap_or_default(),
-                "--ks-pass",
-                &pass,
-                "--ks-key-alias",
-                &self.key_alias,
-                "--key-pass",
-                &pass,
-                jar.to_str().unwrap_or_default(),
-            ])
-            .output()
+impl NativeJarSigner {
+    pub fn from_pkcs12(
+        keystore: &Path,
+        storepass: &str,
+        alias: impl Into<String>,
+    ) -> Result<Self, RepoError> {
+        let bytes = fs::read(keystore)?;
+        let identity = apksigner_rs::pkcs12::load_pkcs12(&bytes, storepass)
             .map_err(|error| RepoError::Signing(error.to_string()))?;
-        if !output.status.success() {
-            return Err(RepoError::Signing(format!(
-                "apksigner failed: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
+        Ok(Self {
+            key_pem: identity.key_pem(),
+            cert_pem: identity.cert_pem(),
+            alias: alias.into(),
+        })
+    }
+
+    pub fn from_pem(key: &Path, cert: &Path, alias: impl Into<String>) -> Result<Self, RepoError> {
+        Ok(Self {
+            key_pem: fs::read_to_string(key)?,
+            cert_pem: fs::read_to_string(cert)?,
+            alias: alias.into(),
+        })
+    }
+}
+
+impl JarSigner for NativeJarSigner {
+    fn sign(&self, jar: &Path) -> Result<(), RepoError> {
+        let file = fs::File::open(jar)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        let mut entry = Vec::new();
+        std::io::Read::read_to_end(
+            &mut archive
+                .by_name("entry.json")
+                .map_err(|error| RepoError::Verification(error.to_string()))?,
+            &mut entry,
+        )?;
+        drop(archive);
+        apksigner_rs::jar::sign_jar_v1(
+            "entry.json",
+            &entry,
+            &self.key_pem,
+            &self.cert_pem,
+            &self.alias,
+            jar,
+        )
+        .map_err(|error| RepoError::Signing(error.to_string()))
     }
 }
 

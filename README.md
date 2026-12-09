@@ -259,9 +259,12 @@ Publishes a signed APK as a nightly build:
   source-code/issue-tracker fields.
 
 Existing fields and previous nightly APKs are preserved. `--dry-run` prints the
-metadata and target path without writing or signing. CI-forge automation, the
-debug-keystore SSH deploy key, git mirror pushes and `--archive-older` are not
-implemented yet.
+metadata and target path without writing or signing. `--ci` derives
+`SourceCode`, `IssueTracker` and the default summary from
+`GITHUB_REPOSITORY`/`GITHUB_SERVER_URL` or `CI_PROJECT_URL`; a scheduled
+GitHub Actions workflow keeps the nightly/HSM path verified. Forge API
+automation, the debug-keystore SSH deploy key, git mirror pushes and
+`--archive-older` are not implemented yet.
 
 ### `fdroidserver btlog`
 
@@ -553,9 +556,10 @@ It fails when production `crates/*/src` code invokes a Java/Android SDK tool
 (`java`, `javac`, `keytool`, `jarsigner`, `apksigner`, `aapt2`, Gradle, C/C++
 toolchains, Python) or when a `.py` file exists. External runtime tools
 explicitly out of scope (`git`, `rsync`, `gpg`, `sh`, bubblewrap) are allowed.
-Temporary Java-tool fallbacks are listed with a reason in
-`purity-allowlist.txt`; `keytool_fingerprint` now extracts the certificate
-natively from the JAR's CMS block and no longer executes `keytool`.
+The allowlist is empty: all production paths are native Rust. External tools
+are limited to `git`, `rsync`, `gpg`, the sandboxed recipe shell and
+bubblewrap. `keytool_fingerprint` extracts the certificate natively from the
+JAR's CMS block and no longer executes `keytool`.
 
 Real-signature and oracle tests are skipped unless configured:
 
@@ -592,7 +596,8 @@ cargo test --workspace
 | `import` (local source, git URL, Flutter and React Native templates) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
 | `btlog` (git-backed, HTTP/ETag polling and archive) | Implemented |
-| `nightly` (signed APK + metadata publishing) | Implemented |
+| `nightly` (signed APK + metadata publishing, CI env) | Implemented |
+| Native JAR signing in NeoStore (`NativeJarSigner`) | Implemented |
 | `signatures` (signer SHA-256, schemes and DER export) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |
 | Mirror URLs in both indexes | Implemented |
@@ -602,7 +607,7 @@ cargo test --workspace
 | `resources.arsc` label/icon resolution | Implemented via `aapt2-rs` with locale, density, anydpi and SDK scoring |
 | APK v2/v3 signature verification in Rust (RSA) | Implemented via `apksigner-rs` |
 | APK v2/v3 signing in Rust (PEM/HSM: RSA, ECDSA P-256) | Implemented via `apksigner-rs` |
-| `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
+| `entry.jar` JAR v1 signing in Rust (PEM/PKCS#12/HSM, RSA/ECDSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
 | HSM/PKCS#11 signing in Rust (JAR + APK, RSA + ECDSA P-256/P-384/P-521, `signapk`/`publish`/`nightly`) | Implemented and tested with SoftHSM |

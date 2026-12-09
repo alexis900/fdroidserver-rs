@@ -1,4 +1,3 @@
 # Rust-purity allowlist: path|snippet|reason
-crates/fdroidserver-repo/src/lib.rs|Command::new(&self.apksigner)|Legacy apksigner signer kept for NeoStore compatibility
-crates/fdroidserver-apk/src/lib.rs|Command::new(&program)|apksigner fallback for unsupported signature schemes
-crates/fdroidserver-cli/src/main.rs|Command::new(program)|git helper that runs outside the build sandbox
+# Empty: all production paths are native Rust. External runtime tools are
+# git/rsync/gpg/sh/bwrap, which the checker allows explicitly.
