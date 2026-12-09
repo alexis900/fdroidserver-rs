@@ -1,0 +1,71 @@
+name: Nightly publish
+
+on:
+  workflow_call:
+    inputs:
+      apk:
+        description: Path to the signed APK to publish
+        required: true
+        type: string
+      version_code:
+        description: Nightly versionCode (defaults to UTC YYYYMMDDHH)
+        required: false
+        default: ''
+        type: string
+      repo_url:
+        description: Public repository URL written into the index
+        required: false
+        default: https://example.org/fdroid/repo
+        type: string
+      git_remote:
+        description: Git remote that hosts the published repository
+        required: true
+        type: string
+    secrets:
+      keystore_base64:
+        required: true
+      storepass:
+        required: true
+      key_alias:
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.keystore_base64 }}
+        run: echo "$KEYSTORE_BASE64" | base64 -d > repo-signing.p12
+      - name: Publish nightly APK and metadata
+        env:
+          STOREPASS: ${{ secrets.storepass }}
+          KEY_ALIAS: ${{ secrets.key_alias }}
+          APK: ${{ inputs.apk }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          REPO_URL: ${{ inputs.repo_url }}
+        run: |
+          set -eu
+          args=(--apk "$APK" --metadata metadata --repo repo --ci
+            --keystore repo-signing.p12 --storepass "$STOREPASS"
+            --key-alias "$KEY_ALIAS")
+          if [ -n "$VERSION_CODE" ]; then
+            args+=(--version-code "$VERSION_CODE")
+          fi
+          cargo run -q -p fdroidserver-cli -- nightly "${args[@]}"
+          cargo run -q -p fdroidserver-cli -- update --repo repo --metadata metadata \
+            --address "$REPO_URL" --create-metadata
+          cargo run -q -p fdroidserver-cli -- signindex --repo repo \
+            --keystore repo-signing.p12 --storepass "$STOREPASS" --key-alias "$KEY_ALIAS"
+      - name: Push repository to the git mirror
+        env:
+          GIT_REMOTE: ${{ inputs.git_remote }}
+        run: |
+          set -eu
+          cargo run -q -p fdroidserver-cli -- deploy --repo repo \
+            --destination .nightly/www --git-mirror "$GIT_REMOTE"

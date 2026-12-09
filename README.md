@@ -287,10 +287,18 @@ Publishes a signed APK as a nightly build:
 Existing fields and previous nightly APKs are preserved. `--dry-run` prints the
 metadata and target path without writing or signing. `--ci` derives
 `SourceCode`, `IssueTracker` and the default summary from
-`GITHUB_REPOSITORY`/`GITHUB_SERVER_URL` or `CI_PROJECT_URL`; a scheduled
-GitHub Actions workflow keeps the nightly/HSM path verified. Forge API
-automation, the debug-keystore SSH deploy key, git mirror pushes and
-`--archive-older` are not implemented yet.
+`GITHUB_REPOSITORY`/`GITHUB_SERVER_URL` or `CI_PROJECT_URL`.
+
+Forge publication:
+
+- reusable GitHub workflow `.github/workflows/nightly-publish.yml`
+  (`workflow_call`): decodes the keystore secret, runs `nightly`, `update` and
+  `signindex`, then pushes the repository with `deploy --git-mirror`;
+- GitLab template `ci/gitlab-nightly.yml` with the same sequence.
+
+Required secrets/variables: `keystore_base64`, `storepass`, `key_alias`,
+`apk`, `repo_url` and `git_remote`. The debug-keystore SSH deploy key and
+`--archive-older` are still not implemented.
 
 ### `fdroidserver btlog`
 
@@ -640,7 +648,7 @@ cargo test --workspace
 | `import` (local/URL/templates, gradle/jni/submodules, `.fdroid.yml`) | Implemented |
 | `scanner` (broader signatures, APK/DEX/SO and binaries) | Implemented |
 | `btlog` (git-backed, HTTP/ETag, archive, index.xml, git remote) | Implemented |
-| `nightly` (signed APK + metadata publishing, CI env) | Implemented |
+| `nightly` (signed APK + metadata, GitHub/GitLab publication templates) | Implemented |
 | Native JAR signing in NeoStore (`NativeJarSigner`) | Implemented |
 | `signatures` (signer SHA-256, schemes and DER export) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |

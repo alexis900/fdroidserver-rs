@@ -1,0 +1,22 @@
+# GitLab CI template. Include from an app repository and set:
+#   NIGHTLY_KEYSTORE_BASE64, NIGHTLY_STOREPASS, NIGHTLY_KEY_ALIAS,
+#   NIGHTLY_APK, NIGHTLY_GIT_REMOTE, NIGHTLY_REPO_URL.
+nightly:
+  image: rust:latest
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  before_script:
+    - printf '%s' "$NIGHTLY_KEYSTORE_BASE64" | base64 -d > repo-signing.p12
+  script:
+    - cargo run -q -p fdroidserver-cli -- nightly --ci
+        --apk "$NIGHTLY_APK" --metadata metadata --repo repo
+        --keystore repo-signing.p12 --storepass "$NIGHTLY_STOREPASS"
+        --key-alias "$NIGHTLY_KEY_ALIAS"
+    - cargo run -q -p fdroidserver-cli -- update --repo repo --metadata metadata
+        --address "$NIGHTLY_REPO_URL" --create-metadata
+    - cargo run -q -p fdroidserver-cli -- signindex --repo repo
+        --keystore repo-signing.p12 --storepass "$NIGHTLY_STOREPASS"
+        --key-alias "$NIGHTLY_KEY_ALIAS"
+    - cargo run -q -p fdroidserver-cli -- deploy --repo repo
+        --destination .nightly/www --git-mirror "$NIGHTLY_GIT_REMOTE"
