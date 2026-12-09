@@ -175,6 +175,21 @@ local destination is re-validated after the copy. `rsync` runs with
 `--checksum` so same-size indexes rewritten within the same second are still
 transferred; pass `--no-checksum` to trade that guarantee for speed.
 
+`servergitmirrors` (or repeated `--git-mirror`/`--servergitmirror`) publishes a
+git-hosted mirror:
+
+```yaml
+servergitmirrors:
+  - url: git@github.com:example/fdroid-repo.git
+  - url: git@github.com:example/fdroid-index.git
+    index_only: true
+```
+
+A working tree under `git-mirror/` (or `--git-mirror-dir`) is rebuilt and force
+pushed to `master`; `index_only` mirrors only indexes on the `index_only`
+branch. The source tree is regenerated on each deploy so the mirror has no
+history bloat.
+
 `--check-mirrors` probes `repo.address` plus every `repo.mirrors` entry from
 `index-v2.json` concurrently (`--mirror-timeout`, default 10 s). A mirror is
 healthy when `<url>/index-v2.json` returns a valid index with at least one
@@ -317,12 +332,15 @@ fdroidserver scanner path/to/source --exclude app/libs --no-binaries
 
 Scans source trees and APKs for common F-Droid red flags:
 
-- `Tracking`: Firebase, Google Analytics/Tag Manager, Crashlytics, Facebook
-  events, Mixpanel, Amplitude, Segment, Flurry, AppsFlyer, Adjust, Braze,
-  Sentry, Bugsnag and New Relic;
+- `Tracking`: Firebase, Google Analytics/Measurement/Tag Manager, Crashlytics,
+  Facebook events, Mixpanel, Amplitude, Segment, Flurry, AppsFlyer, Adjust,
+  Braze, Sentry, Bugsnag, New Relic, Localytics, Countly, UXCam, Datadog,
+  App Center, OneSignal, CleverTap and Kumulos;
 - `Ads`: Google Ads, Facebook Ads, MoPub, Unity Ads, AppLovin, Chartboost,
-  ironSource, Vungle, AdColony, StartApp, Amazon Ads and Smaato;
-- `NonFreeComp`: Amazon IAP, Unity Player and Google licensing;
+  ironSource, Vungle, AdColony, StartApp, Amazon Ads, Smaato, InMobi, RevMob,
+  Tapjoy, Supersonic, Yandex Ads and Burstly;
+- `NonFreeComp`: Amazon IAP, Unity Player, Google licensing, Helpshift and
+  Urban Airship;
 - `NonFreeNet`: Google Play Core/GCM and AWS;
 - `NonFreeAssets`: prebuilt `.a`, `.aar`, `.class`, `.dex`, `.jar`, `.so`,
   `.zip`, `.wasm` and embedded APKs (the Gradle wrapper is ignored).
@@ -610,7 +628,7 @@ cargo test --workspace
 | `publish` (sign `unsigned/` into `repo/`) | Implemented |
 | Isolated buildserver (no network, read-only root, masked home) | Implemented with bubblewrap |
 | `install` (adb) | Implemented |
-| `deploy` (rsync) | Implemented |
+| `deploy` (rsync + `servergitmirrors`) | Implemented |
 | `server` (HTTP + health) | Implemented |
 | `verify` (hashes, files, diffs, entry.jar) | Implemented |
 | `search`, `lint`, `signindex` | Implemented |
@@ -620,7 +638,7 @@ cargo test --workspace
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local/URL/templates, gradle/jni/submodules, `.fdroid.yml`) | Implemented |
-| `scanner` (extended signatures, APK/DEX/SO and binaries) | Implemented |
+| `scanner` (broader signatures, APK/DEX/SO and binaries) | Implemented |
 | `btlog` (git-backed, HTTP/ETag, archive, index.xml, git remote) | Implemented |
 | `nightly` (signed APK + metadata publishing, CI env) | Implemented |
 | Native JAR signing in NeoStore (`NativeJarSigner`) | Implemented |

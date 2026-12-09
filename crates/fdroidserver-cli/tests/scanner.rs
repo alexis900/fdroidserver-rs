@@ -177,7 +177,7 @@ fn scanner_matches_expanded_signature_database() {
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(
         dir.path().join("src/Tracking.java"),
-        "import com.mopub.mobileads.MoPubView;\nimport com.appsflyer.AppsFlyerLib;\nimport com.segment.analytics.Analytics;\n",
+        "import com.mopub.mobileads.MoPubView;\nimport com.appsflyer.AppsFlyerLib;\nimport com.segment.analytics.Analytics;\nimport com.inmobi.ads.InMobiInterstitial;\nimport com.onesignal.OneSignal;\nimport com.microsoft.appcenter.AppCenter;\n",
     )
     .unwrap();
     let output = scanner(dir.path(), &[]);

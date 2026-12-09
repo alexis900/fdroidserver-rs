@@ -549,6 +549,14 @@ struct DeployArgs {
     check_mirrors: bool,
     #[arg(long, env = "FDROIDSERVER_MIRROR_TIMEOUT", default_value_t = 10)]
     mirror_timeout: u64,
+    /// Git mirror URL; repeatable. `servergitmirror` is accepted as an alias.
+    #[arg(long = "git-mirror", alias = "servergitmirror")]
+    git_mirrors: Vec<String>,
+    /// Working directory for git mirrors.
+    #[arg(long)]
+    git_mirror_dir: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_GIT", default_value = "git")]
+    git: PathBuf,
     #[arg(long, env = "RSYNC", default_value = "rsync")]
     rsync: PathBuf,
 }
@@ -664,8 +672,41 @@ struct Config {
     deploy_destinations: Vec<String>,
     #[serde(default)]
     mirrors: Vec<String>,
+    #[serde(default)]
+    servergitmirrors: Vec<GitMirrorConfig>,
+    git_mirror_dir: Option<PathBuf>,
     gpghome: Option<PathBuf>,
     gpgkey: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum GitMirrorConfig {
+    Url(String),
+    Options {
+        url: String,
+        #[serde(default)]
+        index_only: bool,
+    },
+}
+
+impl GitMirrorConfig {
+    fn url(&self) -> &str {
+        match self {
+            Self::Url(url) => url,
+            Self::Options { url, .. } => url,
+        }
+    }
+
+    fn index_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Options {
+                index_only: true,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1357,6 +1398,13 @@ async fn deploy(args: DeployArgs) -> Result<()> {
         }
     }
 
+    if !args.dry_run
+        && let Err(error) = deploy_git_mirrors(&config, &args)
+    {
+        eprintln!("git mirror deployment failed: {error:#}");
+        failures.push("git mirrors".to_owned());
+    }
+
     if args.check_mirrors {
         let mirrors = fdroidserver_mirror::configured_mirrors(&args.repo)?;
         if mirrors.is_empty() {
@@ -1372,6 +1420,106 @@ async fn deploy(args: DeployArgs) -> Result<()> {
 
     if !failures.is_empty() {
         bail!("deploy finished with failures: {}", failures.join(", "));
+    }
+    Ok(())
+}
+
+fn deploy_git_mirrors(config: &Config, args: &DeployArgs) -> Result<()> {
+    let mut mirrors: Vec<GitMirrorConfig> = args
+        .git_mirrors
+        .iter()
+        .cloned()
+        .map(GitMirrorConfig::Url)
+        .collect();
+    mirrors.extend(config.servergitmirrors.iter().cloned());
+    if mirrors.is_empty() {
+        return Ok(());
+    }
+    let directory = args
+        .git_mirror_dir
+        .clone()
+        .or_else(|| config.git_mirror_dir.clone())
+        .unwrap_or_else(|| PathBuf::from("git-mirror"));
+    std::fs::create_dir_all(&directory)?;
+    if !directory.join(".git").is_dir() {
+        run_git(&args.git, &directory, &["init", "-q"])?;
+    }
+    for mirror in mirrors {
+        let branch = if mirror.index_only() {
+            "index_only"
+        } else {
+            "master"
+        };
+        let exists = std::process::Command::new(&args.git)
+            .current_dir(&directory)
+            .args(["rev-parse", "--verify", branch])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if exists {
+            run_git(&args.git, &directory, &["checkout", "-q", branch])?;
+        } else {
+            run_git(&args.git, &directory, &["checkout", "-q", "-b", branch])?;
+        }
+        let target = directory.join("fdroid/repo");
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(&target)?;
+        if mirror.index_only() {
+            for name in [
+                "index-v2.json",
+                "index-v1.json",
+                "entry.json",
+                "entry.jar",
+                "index.xml",
+            ] {
+                let source = args.repo.join(name);
+                if source.is_file() {
+                    std::fs::copy(&source, target.join(name))?;
+                }
+            }
+        } else {
+            copy_tree(&args.repo, &target)?;
+        }
+        run_git(&args.git, &directory, &["add", "-A"])?;
+        let dirty = std::process::Command::new(&args.git)
+            .current_dir(&directory)
+            .args(["diff", "--cached", "--quiet"])
+            .status()
+            .map(|status| !status.success())
+            .unwrap_or(true);
+        if dirty {
+            run_git(&args.git, &directory, &["commit", "-qm", "fdroid deploy"])?;
+        }
+        run_git(
+            &args.git,
+            &directory,
+            &[
+                "push",
+                "--force",
+                mirror.url(),
+                &format!("HEAD:refs/heads/{branch}"),
+            ],
+        )?;
+        println!(
+            "git mirror {} ({branch}) -> {}",
+            mirror.url(),
+            target.display()
+        );
+    }
+    Ok(())
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = destination.join(entry.file_name());
+        if path.is_dir() {
+            copy_tree(&path, &target)?;
+        } else if path.is_file() {
+            std::fs::copy(&path, &target)?;
+        }
     }
     Ok(())
 }
@@ -4366,6 +4514,13 @@ const SCAN_SIGNATURES: &[(&str, &str)] = &[
     ("com.startapp", "Ads"),
     ("com.amazon.device.ads", "Ads"),
     ("com.smaato", "Ads"),
+    ("com.google.ads", "Ads"),
+    ("com.inmobi", "Ads"),
+    ("com.revmob", "Ads"),
+    ("com.tapjoy", "Ads"),
+    ("com.supersonicads", "Ads"),
+    ("com.yandex.mobile.ads", "Ads"),
+    ("com.burstly", "Ads"),
     ("com.mixpanel.android", "Tracking"),
     ("com.amplitude.api", "Tracking"),
     ("com.segment.analytics", "Tracking"),
@@ -4376,9 +4531,21 @@ const SCAN_SIGNATURES: &[(&str, &str)] = &[
     ("io.sentry", "Tracking"),
     ("com.bugsnag.android", "Tracking"),
     ("com.newrelic.agent", "Tracking"),
+    ("com.google.android.gms.measurement", "Tracking"),
+    ("com.google.firebase.crashlytics", "Tracking"),
+    ("com.localytics", "Tracking"),
+    ("com.countly", "Tracking"),
+    ("com.uxcam", "Tracking"),
+    ("com.datadog.android", "Tracking"),
+    ("com.microsoft.appcenter", "Tracking"),
+    ("com.onesignal", "Tracking"),
+    ("com.clevertap", "Tracking"),
+    ("com.kumulos", "Tracking"),
     ("com.amazon.device.iap", "NonFreeComp"),
     ("com.unity3d.player", "NonFreeComp"),
     ("com.google.android.vending.licensing", "NonFreeComp"),
+    ("com.helpshift", "NonFreeComp"),
+    ("com.urbanairship", "NonFreeComp"),
     ("com.google.android.play", "NonFreeNet"),
     ("com.google.android.gms.gcm", "NonFreeNet"),
     ("com.amazonaws", "NonFreeNet"),

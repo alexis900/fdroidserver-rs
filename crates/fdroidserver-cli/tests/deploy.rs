@@ -292,3 +292,109 @@ fn deploy_pushes_to_multiple_destinations_and_checks_mirrors() {
     assert!(stdout.contains("mirror ok http://127.0.0.1"), "{stdout}");
     assert!(stdout.contains("packages"), "{stdout}");
 }
+
+#[test]
+fn deploy_pushes_servergitmirrors_and_index_only() {
+    let (Some(apk), Some(aapt2), Some(apksigner)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: APK or Android build-tools env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let metadata = dir.path().join("metadata");
+    let www = dir.path().join("www");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::copy(&apk, repo.join("io.alexis900.neolists_33.apk")).unwrap();
+    std::fs::write(
+        metadata.join("io.alexis900.neolists.yml"),
+        "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    update(
+        &repo,
+        &metadata,
+        "https://example.org/fdroid/repo",
+        &[],
+        &aapt2,
+        &apksigner,
+    );
+    sign_entry(&repo);
+
+    let full = dir.path().join("full.git");
+    let index_only = dir.path().join("index-only.git");
+    for remote in [&full, &index_only] {
+        assert!(
+            Command::new("git")
+                .args(["init", "--bare", "-q"])
+                .arg(remote)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(
+        dir.path().join("config.yml"),
+        format!(
+            "servergitmirrors:\n  - url: {}\n  - url: {}\n    index_only: true\n",
+            full.display(),
+            index_only.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args([
+            "deploy",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--destination",
+            www.to_str().unwrap(),
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let tree = Command::new("git")
+        .args([
+            "--git-dir",
+            full.to_str().unwrap(),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "master",
+        ])
+        .output()
+        .unwrap();
+    let tree = String::from_utf8_lossy(&tree.stdout);
+    assert!(tree.contains("fdroid/repo/index-v2.json"), "{tree}");
+    assert!(
+        tree.contains("fdroid/repo/io.alexis900.neolists_33.apk"),
+        "{tree}"
+    );
+
+    let tree = Command::new("git")
+        .args([
+            "--git-dir",
+            index_only.to_str().unwrap(),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "index_only",
+        ])
+        .output()
+        .unwrap();
+    assert!(tree.status.success());
+    let tree = String::from_utf8_lossy(&tree.stdout);
+    assert!(tree.contains("fdroid/repo/index-v2.json"), "{tree}");
+    assert!(!tree.contains(".apk"), "{tree}");
+}
