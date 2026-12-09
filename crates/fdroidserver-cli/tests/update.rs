@@ -240,3 +240,82 @@ fn update_create_key_writes_native_key_pair() {
     assert!(dir.path().join("keystore.cert.pem").is_file());
     assert!(String::from_utf8_lossy(&output.stdout).contains("fingerprint="));
 }
+
+#[test]
+fn update_create_key_config_can_sign_index_natively() {
+    let (Some(apk), Some(aapt2), Some(apksigner)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_AAPT2"),
+        env("FDROIDSERVER_APKSIGNER"),
+    ) else {
+        eprintln!("skipping: APK or Android build-tools env is not set");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let metadata = dir.path().join("metadata");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&metadata).unwrap();
+    std::fs::copy(&apk, repo.join("io.alexis900.neolists_33.apk")).unwrap();
+    std::fs::write(
+        metadata.join("io.alexis900.neolists.yml"),
+        "Name: NeoLists\nSummary: Lists\nDescription: Lists app\nLicense: MIT\nCategories:\n  - Productivity\n",
+    )
+    .unwrap();
+    let base = [
+        "update",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--metadata",
+        metadata.to_str().unwrap(),
+        "--address",
+        "https://example.org/fdroid/repo",
+        "--create-key",
+        "--aapt2",
+        &aapt2,
+        "--apksigner",
+        &apksigner,
+    ];
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(base)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let config: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(dir.path().join("config.yml")).unwrap())
+            .unwrap();
+    assert!(
+        config["repo_key"]
+            .as_str()
+            .unwrap()
+            .ends_with("keystore.pem")
+    );
+    assert!(
+        config["repo_cert"]
+            .as_str()
+            .unwrap()
+            .ends_with("keystore.cert.pem")
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["signindex", "--repo", repo.to_str().unwrap()])
+        .current_dir(dir.path())
+        .env_remove("FDROIDSERVER_REPO_KEY")
+        .env_remove("FDROIDSERVER_REPO_CERT")
+        .env_remove("FDROIDSERVER_REPO_KEYSTORE")
+        .env_remove("FDROIDSERVER_REPO_STOREPASS")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(repo.join("entry.jar").is_file());
+    assert!(repo.join("fingerprint.txt").is_file());
+}

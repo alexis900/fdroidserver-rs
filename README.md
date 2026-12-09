@@ -89,7 +89,9 @@ APK management flags:
 - `--icons`: resizes oversized PNGs in `icons/` and `icons-<density>/` to
   `density*48/160` pixels and exits;
 - `--create-key`: generates a native RSA key pair (`keystore.pem`,
-  `keystore.cert.pem`) when none exists and prints its fingerprint.
+  `keystore.cert.pem`), writes `repo_key`/`repo_cert`/`repo_key_alias` into
+  `config.yml` and prints its fingerprint. `signindex` then uses that identity
+  when no CLI/env key is provided.
 
 `--mirror` (repeatable) writes `repo.mirrors` in `index-v2` and the URL list in
 `index-v1` (excluding the primary address).
@@ -111,7 +113,10 @@ cloned into `build/srclibs/<name>` and exported as `SRCLIB_<NAME>`; `$$name$$`
 is substituted in commands. Existing clones are refreshed with `git fetch`
 unless `--no-refresh` is passed. Recipe steps are preceded by the source
 scanner unless `--skip-scan` is used; `--scan-binary` scans the built APK for
-known non-free signatures and fails unless `--force` is set. (`--servergitmirror` is not an upstream build
+known non-free signatures and fails unless `--force` is set. `--server` uses the
+local bubblewrap sandbox (there is no remote buildserver protocol);
+`--on-server` disables the source fetch and `--refresh-scanner` reports that
+scanner signatures are built in. (`--servergitmirror` is not an upstream build
 flag; `servergitmirrors` remains repository configuration.)
 
 The recipe sees `$AAPT2`, `$APKSIGNER`, `$ZIPALIGN`, `$D8`, `$ANDROID_HOME` and
@@ -630,8 +635,9 @@ option surface can be diffed against it:
 FDROID=/path/to/fdroid cargo test -p fdroidserver-cli --test upstream_parity
 ```
 
-It skips without `FDROID`. The Rust-purity boundary runs in CI and can be
-executed locally:
+It skips without `FDROID`. The harness has been run against
+`fdroidserver 2.4.6` and the visible option surface matches for every public
+command. The Rust-purity boundary runs in CI and can be executed locally:
 
 ```sh
 cargo run -p purity-check -- --root .

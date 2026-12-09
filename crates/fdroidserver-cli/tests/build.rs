@@ -162,6 +162,9 @@ Builds:
             &apksigner,
             "--no-refresh",
             "--scan-binary",
+            "--server",
+            "--on-server",
+            "--refresh-scanner",
         ])
         .env("PATH", path)
         .env("BUILD_LEAK_TOKEN", "leaked")

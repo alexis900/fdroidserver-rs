@@ -35,6 +35,12 @@ struct Cli {
     /// Metadata warnings policy (accepted for fdroidserver parity).
     #[arg(short = 'W', global = true)]
     warnings: Option<String>,
+    /// Force colored output (accepted for fdroidserver parity).
+    #[arg(long, global = true)]
+    color: bool,
+    /// Disable colored output (accepted for fdroidserver parity).
+    #[arg(long = "no-color", global = true)]
+    no_color: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -594,7 +600,7 @@ struct InstallArgs {
     #[arg(short = 'a', long)]
     all: bool,
     /// Accepted for compatibility; no personal data is collected.
-    #[arg(short = 'p', long = "privacy-mode")]
+    #[arg(short = 'p', long = "privacy-mode", visible_alias = "no-privacy-mode")]
     privacy_mode: bool,
     /// Do not prompt (accepted for compatibility).
     #[arg(short = 'y', long)]
@@ -785,6 +791,9 @@ struct Config {
     mirrors: Vec<String>,
     #[serde(default)]
     servergitmirrors: Vec<GitMirrorConfig>,
+    repo_key: Option<PathBuf>,
+    repo_cert: Option<PathBuf>,
+    repo_key_alias: Option<String>,
     git_mirror_dir: Option<PathBuf>,
     gpghome: Option<PathBuf>,
     gpgkey: Option<String>,
@@ -967,6 +976,9 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
         bail!("entry.json does not match index-v2.json");
     }
     let jar = args.repo.join("entry.jar");
+    let key_alias = read_config()
+        .repo_key_alias
+        .unwrap_or_else(|| args.key_alias.clone());
     let use_hsm = args.key.is_none() && args.cert.is_none() && args.keystore.is_none();
     if use_hsm
         && let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
@@ -991,7 +1003,7 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
             "entry.json",
             &entry_bytes,
             &signer,
-            &args.key_alias,
+            &key_alias,
             &jar,
         )
         .context("signing entry.jar with HSM")?;
@@ -1010,6 +1022,16 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
             std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
         let cert_pem =
             std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
+        let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        (key_pem, cert_pem, fingerprint)
+    } else if args.keystore.is_none()
+        && let Some((key, cert)) = config_signing_identity()
+    {
+        let key_pem =
+            std::fs::read_to_string(&key).with_context(|| format!("reading {}", key.display()))?;
+        let cert_pem = std::fs::read_to_string(&cert)
+            .with_context(|| format!("reading {}", cert.display()))?;
         let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         (key_pem, cert_pem, fingerprint)
@@ -1034,7 +1056,7 @@ fn signindex(args: SignIndexArgs) -> Result<()> {
         &entry_bytes,
         &key_pem,
         &cert_pem,
-        &args.key_alias,
+        &key_alias,
         &jar,
     )
     .context("signing entry.jar in Rust")?;
@@ -1910,7 +1932,7 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
                     &BTreeMap::new(),
                 )?;
             }
-            if !args.no_refresh && target.join(".git").is_dir() {
+            if !args.no_refresh && !args.on_server && target.join(".git").is_dir() {
                 let _ = std::process::Command::new("git")
                     .args(["fetch", "--all", "--prune"])
                     .current_dir(&target)
@@ -1994,6 +2016,12 @@ async fn build_one(args: &BuildArgs, package: &str) -> Result<()> {
         Some(subdir) => source.join(subdir),
         None => source.clone(),
     };
+    if args.server {
+        println!("build server mode: using the local bubblewrap sandbox");
+    }
+    if args.refresh_scanner {
+        println!("scanner signatures are built in; refresh ignored");
+    }
     if !args.skip_scan {
         let mut findings = Vec::new();
         scan_directory(&workdir, &workdir, &[], true, &mut findings, 0)?;
@@ -6012,6 +6040,11 @@ fn resize_all_icons(repo: &Path) -> Result<()> {
     Ok(())
 }
 
+fn config_signing_identity() -> Option<(PathBuf, PathBuf)> {
+    let config = read_config();
+    Some((config.repo_key?, config.repo_cert?))
+}
+
 fn create_repo_key() -> Result<()> {
     let key_path = Path::new("keystore.pem");
     let cert_path = Path::new("keystore.cert.pem");
@@ -6041,6 +6074,23 @@ fn create_repo_key() -> Result<()> {
     std::fs::write(cert_path, certificate.pem())?;
     let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&certificate.pem())
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let mut config: serde_yaml::Value = std::fs::read_to_string("config.yml")
+        .ok()
+        .and_then(|text| serde_yaml::from_str(&text).ok())
+        .unwrap_or_else(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    if let Some(mapping) = config.as_mapping_mut() {
+        for (key, value) in [
+            ("repo_key", key_path.display().to_string()),
+            ("repo_cert", cert_path.display().to_string()),
+            ("repo_key_alias", "fdroidserver".to_owned()),
+        ] {
+            let key = serde_yaml::Value::String(key.to_owned());
+            mapping
+                .entry(key)
+                .or_insert_with(|| serde_yaml::Value::String(value));
+        }
+    }
+    write_metadata_atomically(Path::new("config.yml"), &serde_yaml::to_string(&config)?)?;
     println!(
         "created {} and {} fingerprint={fingerprint}",
         key_path.display(),
