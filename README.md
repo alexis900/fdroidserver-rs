@@ -312,11 +312,14 @@ not inspect APK contents, check permissions or query remote signature caches.
 ### `fdroidserver import`
 
 ```sh
-fdroidserver import path/to/source --repository https://example.org/app.git
+fdroidserver import path/to/source --repo https://example.org/app.git
+fdroidserver import --url https://github.com/example/app --rev main
 fdroidserver import path/to/source --license MIT --categories Games,Tools
 ```
 
-Extracts a starting point for `metadata/<package>.yml` from a local source tree:
+Extracts a starting point for `metadata/<package>.yml` from a local source tree
+or a git URL (`--url`, optional `--rev`; the clone is kept in
+`build/<package>`):
 
 - finds `AndroidManifest.xml`, reads `package`, `android:versionCode` and
   `android:versionName`;
@@ -328,10 +331,20 @@ Extracts a starting point for `metadata/<package>.yml` from a local source tree:
   `AutoUpdateMode: Version`, `UpdateCheckMode: Tags` and one `Builds` entry with
   a `disable:` marker and a placeholder build command.
 
-`--repo`, `--repo-type`, `--license`, `--categories`, `--subdir`, `--no-disable`
-and `--force` are available. Files are written in the same canonical form as
-`rewritemeta` and pass `readmeta`/`lint`. Importing from a URL, Flutter/React
-Native templates and `.fdroid.yml` local metadata are not implemented yet.
+Templates are detected automatically:
+
+- **Flutter** (`pubspec.yaml`): name, description, license and
+  `version: x.y.z+N`; generates `srclibs: [flutter@stable]`, the Flutter
+  prebuild/build commands, `output`, `scandelete: [.pub-cache]` and
+  `UpdateCheckData` for pubspec versions.
+- **React Native** (`package.json`): name, description and license; generates
+  `sudo`, `init: npm install --build-from-source`, `scanignore` and
+  `scandelete: [node_modules]`.
+
+`--repo`, `--repo-type`, `--license`, `--categories`, `--subdir`, `--rev`,
+`--build-dir`, `--no-disable` and `--force` are available. Files are written in
+the same canonical form as `rewritemeta` and pass `readmeta`/`lint`.
+`.fdroid.yml` local metadata is not implemented yet.
 
 ### `fdroidserver checkupdates`
 
@@ -556,7 +569,7 @@ cargo test --workspace
 | `mirror` (indexes, APKs, hash verification, archive/logs/signatures/src) | Implemented |
 | `gpgsign` (detached `.asc` index signatures) | Implemented |
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
-| `import` (local source tree) | Implemented |
+| `import` (local source, git URL, Flutter and React Native templates) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
 | `btlog` (git-backed transparency log) | Implemented |
 | `nightly` (signed APK + metadata publishing) | Implemented |

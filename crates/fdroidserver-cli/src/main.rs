@@ -295,8 +295,16 @@ struct ScannerArgs {
 
 #[derive(Debug, Parser)]
 struct ImportArgs {
-    /// Source tree to import.
-    source: PathBuf,
+    /// Source tree to import (or use --url).
+    source: Option<PathBuf>,
+    /// Git URL to clone and import.
+    #[arg(long)]
+    url: Option<String>,
+    /// Revision or branch to check out after cloning.
+    #[arg(long)]
+    rev: Option<String>,
+    #[arg(long, default_value = "build")]
+    build_dir: PathBuf,
     #[arg(long, default_value = "metadata")]
     metadata: PathBuf,
     /// Main Android project subdirectory inside the source tree.
@@ -3717,13 +3725,60 @@ fn parse_version_code(value: &str) -> Result<i64> {
 }
 
 fn import_source(args: ImportArgs) -> Result<()> {
-    let source = args
-        .source
-        .canonicalize()
-        .with_context(|| format!("resolving {}", args.source.display()))?;
+    let mut cloned = None;
+    let source = match (&args.source, &args.url) {
+        (Some(_), Some(_)) => bail!("pass a source path or --url, not both"),
+        (None, None) => bail!("a source path or --url is required"),
+        (Some(path), None) => path
+            .canonicalize()
+            .with_context(|| format!("resolving {}", path.display()))?,
+        (None, Some(url)) => {
+            std::fs::create_dir_all(&args.build_dir)?;
+            let temporary = args
+                .build_dir
+                .join(format!(".import-{}", std::process::id()));
+            if temporary.exists() {
+                std::fs::remove_dir_all(&temporary)?;
+            }
+            let mut command = std::process::Command::new("git");
+            command.arg("clone");
+            if args.rev.is_none() {
+                command.args(["--depth", "1"]);
+            }
+            command.arg(url).arg(&temporary);
+            let output = command.output().context("running git clone")?;
+            if !output.status.success() {
+                bail!(
+                    "git clone failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            if let Some(rev) = &args.rev {
+                let output = std::process::Command::new("git")
+                    .args(["checkout", rev])
+                    .current_dir(&temporary)
+                    .output()
+                    .context("running git checkout")?;
+                if !output.status.success() {
+                    bail!(
+                        "git checkout {rev} failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+            }
+            cloned = Some(temporary.clone());
+            temporary
+                .canonicalize()
+                .with_context(|| format!("resolving {}", temporary.display()))?
+        }
+    };
     if !source.is_dir() {
         bail!("{} is not a directory", source.display());
     }
+    let source_label = args
+        .url
+        .clone()
+        .unwrap_or_else(|| source.display().to_string());
     let manifest = find_source_manifest(&source, args.subdir.as_deref())?;
     let text = std::fs::read_to_string(&manifest)
         .with_context(|| format!("reading {}", manifest.display()))?;
@@ -3757,18 +3812,39 @@ fn import_source(args: ImportArgs) -> Result<()> {
         .as_deref()
         .map(|subdir| source.join(subdir))
         .unwrap_or_else(|| source.clone());
-    let name = gradle_project_name(&project).unwrap_or_else(|| {
-        source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Imported app")
-            .to_owned()
-    });
+    let template = detect_import_template(&source)?;
+    let name = template
+        .name
+        .clone()
+        .or_else(|| gradle_project_name(&project))
+        .unwrap_or_else(|| {
+            source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Imported app")
+                .to_owned()
+        });
+    let license = args
+        .license
+        .clone()
+        .or_else(|| template.license.clone())
+        .unwrap_or_else(|| "Unknown".to_owned());
+    let description = template
+        .description
+        .clone()
+        .unwrap_or_else(|| "TODO: describe this application.\n".to_owned());
+    let version_name = version_name.or_else(|| template.version_name.clone());
+    let version_code = if version_code == 0 {
+        template.version_code.unwrap_or(0)
+    } else {
+        version_code
+    };
+    let (source_code, issue_tracker) = template_source_links(args.url.as_deref());
     let repo = args
         .repo
         .clone()
         .or_else(|| git_output(&source, &["config", "--get", "remote.origin.url"]))
-        .unwrap_or_else(|| source.display().to_string());
+        .unwrap_or_else(|| source_label.clone());
     let commit = git_output(&source, &["rev-parse", "HEAD"]);
     let categories: Vec<String> = args
         .categories
@@ -3830,6 +3906,11 @@ fn import_source(args: ImportArgs) -> Result<()> {
         serde_yaml::Value::String("output".to_owned()),
         serde_yaml::Value::String("app-release.apk".to_owned()),
     );
+    match template.kind {
+        ImportTemplateKind::Flutter => apply_flutter_build(&mut build),
+        ImportTemplateKind::ReactNative => apply_react_native_build(&mut build),
+        ImportTemplateKind::None => {}
+    }
 
     let mut app = serde_yaml::Mapping::new();
     app.insert(
@@ -3843,7 +3924,7 @@ fn import_source(args: ImportArgs) -> Result<()> {
     );
     app.insert(
         serde_yaml::Value::String("License".to_owned()),
-        serde_yaml::Value::String(args.license.unwrap_or_else(|| "Unknown".to_owned())),
+        serde_yaml::Value::String(license),
     );
     app.insert(
         serde_yaml::Value::String("Name".to_owned()),
@@ -3851,11 +3932,11 @@ fn import_source(args: ImportArgs) -> Result<()> {
     );
     app.insert(
         serde_yaml::Value::String("Summary".to_owned()),
-        serde_yaml::Value::String(format!("Imported from {}", source.display())),
+        serde_yaml::Value::String(format!("Imported from {source_label}")),
     );
     app.insert(
         serde_yaml::Value::String("Description".to_owned()),
-        serde_yaml::Value::String("TODO: describe this application.\n".to_owned()),
+        serde_yaml::Value::String(description),
     );
     app.insert(
         serde_yaml::Value::String("RepoType".to_owned()),
@@ -3865,6 +3946,24 @@ fn import_source(args: ImportArgs) -> Result<()> {
         serde_yaml::Value::String("Repo".to_owned()),
         serde_yaml::Value::String(repo),
     );
+    if let Some(source_code) = source_code {
+        app.insert(
+            serde_yaml::Value::String("SourceCode".to_owned()),
+            serde_yaml::Value::String(source_code),
+        );
+    }
+    if let Some(issue_tracker) = issue_tracker {
+        app.insert(
+            serde_yaml::Value::String("IssueTracker".to_owned()),
+            serde_yaml::Value::String(issue_tracker),
+        );
+    }
+    if let Some(update_check_data) = &template.update_check_data {
+        app.insert(
+            serde_yaml::Value::String("UpdateCheckData".to_owned()),
+            serde_yaml::Value::String(update_check_data.clone()),
+        );
+    }
     app.insert(
         serde_yaml::Value::String("Builds".to_owned()),
         serde_yaml::Value::Sequence(vec![serde_yaml::Value::Mapping(build)]),
@@ -3892,6 +3991,18 @@ fn import_source(args: ImportArgs) -> Result<()> {
     std::fs::create_dir_all(&args.metadata)
         .with_context(|| format!("creating {}", args.metadata.display()))?;
     write_metadata_atomically(&destination, &canonical)?;
+    if let Some(temporary) = cloned {
+        let target = args.build_dir.join(&package);
+        if target.exists() {
+            bail!(
+                "{} already exists; refusing to overwrite the clone",
+                target.display()
+            );
+        }
+        std::fs::rename(&temporary, &target)
+            .with_context(|| format!("moving clone to {}", target.display()))?;
+        println!("source clone: {}", target.display());
+    }
     println!(
         "imported {package} {} ({version_code}) -> {}",
         version_name.as_deref().unwrap_or("?"),
@@ -3899,6 +4010,154 @@ fn import_source(args: ImportArgs) -> Result<()> {
     );
     println!("Review the generated build entry before publishing.");
     Ok(())
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ImportTemplateKind {
+    #[default]
+    None,
+    Flutter,
+    ReactNative,
+}
+
+#[derive(Default)]
+struct ImportTemplate {
+    kind: ImportTemplateKind,
+    name: Option<String>,
+    license: Option<String>,
+    description: Option<String>,
+    version_name: Option<String>,
+    version_code: Option<i64>,
+    update_check_data: Option<String>,
+}
+
+fn detect_import_template(source: &Path) -> Result<ImportTemplate> {
+    let mut template = ImportTemplate::default();
+    if let Ok(text) = std::fs::read_to_string(source.join("pubspec.yaml"))
+        && let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&text)
+    {
+        template.kind = ImportTemplateKind::Flutter;
+        template.name = value
+            .get("name")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned);
+        template.license = value
+            .get("license")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned);
+        template.description = value
+            .get("description")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_owned);
+        if let Some(version) = value.get("version").and_then(serde_yaml::Value::as_str) {
+            let (name, code) = version.split_once('+').unwrap_or((version, ""));
+            template.version_name = Some(name.to_owned());
+            template.version_code = code.parse::<i64>().ok();
+        }
+        template.update_check_data =
+            Some(r"pubspec.yaml|version:\s.+\+(\d+)|.|version:\s(.+)\+".to_owned());
+        return Ok(template);
+    }
+    if let Ok(text) = std::fs::read_to_string(source.join("package.json"))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+    {
+        template.kind = ImportTemplateKind::ReactNative;
+        template.name = value
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        template.license = value
+            .get("license")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        template.description = value
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+    }
+    Ok(template)
+}
+
+fn template_source_links(url: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(url) = url else {
+        return (None, None);
+    };
+    let base = url
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_owned();
+    if ["github.com", "gitlab.com", "codeberg.org"]
+        .iter()
+        .any(|host| base.contains(host))
+    {
+        (Some(base.clone()), Some(format!("{base}/issues")))
+    } else {
+        (None, None)
+    }
+}
+
+fn yaml_sequence(values: &[&str]) -> serde_yaml::Value {
+    serde_yaml::Value::Sequence(
+        values
+            .iter()
+            .map(|value| serde_yaml::Value::String((*value).to_owned()))
+            .collect(),
+    )
+}
+
+fn apply_flutter_build(build: &mut serde_yaml::Mapping) {
+    build.remove(serde_yaml::Value::String("subdir".to_owned()));
+    build.remove(serde_yaml::Value::String("gradle".to_owned()));
+    build.insert(
+        serde_yaml::Value::String("srclibs".to_owned()),
+        yaml_sequence(&["flutter@stable"]),
+    );
+    build.insert(
+        serde_yaml::Value::String("output".to_owned()),
+        serde_yaml::Value::String("build/app/outputs/flutter-apk/app-release.apk".to_owned()),
+    );
+    build.insert(
+        serde_yaml::Value::String("prebuild".to_owned()),
+        yaml_sequence(&[
+            "export PUB_CACHE=$(pwd)/.pub-cache",
+            "$$flutter$$/bin/flutter config --no-analytics",
+            "$$flutter$$/bin/flutter packages pub get",
+        ]),
+    );
+    build.insert(
+        serde_yaml::Value::String("build".to_owned()),
+        yaml_sequence(&[
+            "export PUB_CACHE=$(pwd)/.pub-cache",
+            "$$flutter$$/bin/flutter build apk",
+        ]),
+    );
+    build.insert(
+        serde_yaml::Value::String("scandelete".to_owned()),
+        yaml_sequence(&[".pub-cache"]),
+    );
+}
+
+fn apply_react_native_build(build: &mut serde_yaml::Mapping) {
+    build.insert(
+        serde_yaml::Value::String("sudo".to_owned()),
+        yaml_sequence(&[
+            "sysctl fs.inotify.max_user_watches=524288 || true",
+            "apt-get update",
+            "apt-get install -y npm",
+        ]),
+    );
+    build.insert(
+        serde_yaml::Value::String("init".to_owned()),
+        yaml_sequence(&["npm install --build-from-source"]),
+    );
+    build.insert(
+        serde_yaml::Value::String("scanignore".to_owned()),
+        yaml_sequence(&["android/build.gradle"]),
+    );
+    build.insert(
+        serde_yaml::Value::String("scandelete".to_owned()),
+        yaml_sequence(&["node_modules"]),
+    );
 }
 
 fn find_source_manifest(root: &Path, subdir: Option<&str>) -> Result<PathBuf> {

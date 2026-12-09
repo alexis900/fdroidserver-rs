@@ -202,3 +202,150 @@ fn import_fails_without_an_android_manifest() {
     );
     assert!(!dir.path().join("metadata/io.example.fixture.yml").exists());
 }
+
+#[test]
+fn import_clones_a_git_url() {
+    if !Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+    {
+        eprintln!("skipping: git is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("upstream");
+    write_fixture(&source, "");
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&source)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.org")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.org")
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    run(&["init", "-q"]);
+    run(&["add", "."]);
+    run(&["commit", "-qm", "fixture"]);
+
+    let metadata = dir.path().join("metadata");
+    let build = dir.path().join("build");
+    let output = Command::new(env!("CARGO_BIN_EXE_fdroidserver"))
+        .args(["import", "--url", source.to_str().unwrap()])
+        .args(["--build-dir", build.to_str().unwrap()])
+        .args(["--metadata", metadata.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(build.join("io.example.fixture").is_dir());
+    let value = metadata_value(&metadata, "io.example.fixture");
+    assert_eq!(value["Repo"], source.to_str().unwrap());
+    assert_eq!(value["Name"], "Fixture App");
+}
+
+#[test]
+fn import_uses_flutter_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("flutter");
+    std::fs::create_dir_all(source.join("android")).unwrap();
+    std::fs::write(
+        source.join("pubspec.yaml"),
+        "name: flutter_fixture\ndescription: A Flutter fixture.\nlicense: BSD-3-Clause\nversion: 2.3.4+56\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("android/AndroidManifest.xml"),
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"io.example.flutter\" android:versionName=\"2.3.4\" />\n",
+    )
+    .unwrap();
+    let metadata = dir.path().join("metadata");
+    let output = import(&source, &metadata, &[]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = metadata_value(&metadata, "io.example.flutter");
+    assert_eq!(value["Name"], "flutter_fixture");
+    assert_eq!(value["License"], "BSD-3-Clause");
+    assert_eq!(value["Description"], "A Flutter fixture.");
+    assert_eq!(value["CurrentVersion"], "2.3.4");
+    assert_eq!(value["CurrentVersionCode"].as_i64(), Some(56));
+    assert!(
+        value["UpdateCheckData"]
+            .as_str()
+            .unwrap()
+            .starts_with("pubspec.yaml|"),
+        "{value:?}"
+    );
+    let build = &value["Builds"][0];
+    assert_eq!(build["srclibs"][0], "flutter@stable");
+    assert_eq!(
+        build["output"],
+        "build/app/outputs/flutter-apk/app-release.apk"
+    );
+    assert!(
+        build["prebuild"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("flutter packages pub get"))
+    );
+    assert!(
+        build["build"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("flutter build apk"))
+    );
+    assert_eq!(build["scandelete"][0], ".pub-cache");
+    assert!(build.get("subdir").is_none());
+}
+
+#[test]
+fn import_uses_react_native_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("react-native");
+    write_fixture(&source, "");
+    std::fs::write(
+        source.join("package.json"),
+        "{\"name\":\"rn_fixture\",\"description\":\"A React Native fixture.\",\"license\":\"MIT\"}\n",
+    )
+    .unwrap();
+    let metadata = dir.path().join("metadata");
+    let output = import(&source, &metadata, &[]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = metadata_value(&metadata, "io.example.fixture");
+    assert_eq!(value["Name"], "rn_fixture");
+    assert_eq!(value["License"], "MIT");
+    assert_eq!(value["Description"], "A React Native fixture.");
+    let build = &value["Builds"][0];
+    assert_eq!(build["init"][0], "npm install --build-from-source");
+    assert_eq!(build["scanignore"][0], "android/build.gradle");
+    assert_eq!(build["scandelete"][0], "node_modules");
+    assert!(
+        build["sudo"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("apt-get install -y npm"))
+    );
+}
