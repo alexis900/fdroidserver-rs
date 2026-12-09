@@ -281,9 +281,15 @@ Records the published repository in a git-backed binary transparency log:
 
 The log is initialized as a git repository and a commit is created only when
 something changed. `--dry-run` reports the files that would change without
-writing or committing. Missing `index-v2.json` exits non-zero. The original
-HTTP/ETag polling, archive section, `index.xml` handling and `--git-remote` push
-are not implemented yet.
+writing or committing. Missing `index-v2.json` exits non-zero.
+
+With `--url <base>` btlog polls `/<section>/index-v2.json`,
+`index-v1.json`, `entry.json` and `entry.jar` using `HEAD` + `ETag`, stores the
+response headers as `<file>.HTTP-headers.json` and downloads only when the ETag
+changes. Raw files are cached outside the log so unchanged sections are not
+rewritten. `--archive` also logs the `archive` section; a missing archive is
+ignored. `index.xml`, `--git-remote` push and detached signatures are still not
+implemented.
 
 ### `fdroidserver scanner`
 
@@ -585,7 +591,7 @@ cargo test --workspace
 | `checkupdates` (HTTP, git Tags/RepoManifest, auto builds and commits) | Implemented |
 | `import` (local source, git URL, Flutter and React Native templates) | Implemented |
 | `scanner` (code, tracking and prebuilt binaries) | Implemented |
-| `btlog` (git-backed transparency log) | Implemented |
+| `btlog` (git-backed, HTTP/ETag polling and archive) | Implemented |
 | `nightly` (signed APK + metadata publishing) | Implemented |
 | `signatures` (signer SHA-256, schemes and DER export) | Implemented |
 | `index-v2`, `index-v1.json`, `entry.json`, diffs | Implemented |

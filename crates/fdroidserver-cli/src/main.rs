@@ -270,6 +270,9 @@ struct BtlogArgs {
     url: Option<String>,
     #[arg(long, env = "FDROIDSERVER_GIT", default_value = "git")]
     git: PathBuf,
+    /// Also log the archive section.
+    #[arg(long)]
+    archive: bool,
     /// Show what would change without committing or writing.
     #[arg(long)]
     dry_run: bool,
@@ -698,7 +701,7 @@ async fn main() -> Result<()> {
         Command::Checkupdates(args) => checkupdates(args).await,
         Command::Import(args) => import_source(args),
         Command::Scanner(args) => scanner(args),
-        Command::Btlog(args) => btlog(args),
+        Command::Btlog(args) => btlog(args).await,
         Command::Nightly(args) => nightly(args),
         Command::Install(args) => install(args).await,
         Command::Deploy(args) => deploy(args).await,
@@ -4440,19 +4443,7 @@ fn is_prebuilt_binary(name: &str, extension: &str) -> bool {
     ) || name.contains(".so.")
 }
 
-fn btlog(args: BtlogArgs) -> Result<()> {
-    if !args.repo.is_dir() {
-        bail!(
-            "repository directory {} does not exist",
-            args.repo.display()
-        );
-    }
-    if !args.repo.join("index-v2.json").is_file() {
-        bail!(
-            "{} is missing index-v2.json; run update first",
-            args.repo.display()
-        );
-    }
+async fn btlog(args: BtlogArgs) -> Result<()> {
     let log = &args.git_repo;
     let initial = !log.join(".git").exists();
     if !args.dry_run {
@@ -4479,64 +4470,87 @@ fn btlog(args: BtlogArgs) -> Result<()> {
             run_git(&args.git, log, &["commit", "-qm", "add README"])?;
         }
     }
-    let section = log.join("repo");
-    let mut changed = Vec::new();
-    for name in ["index-v2.json", "index-v1.json", "entry.json"] {
-        let source = args.repo.join(name);
-        if !source.is_file() {
-            continue;
-        }
-        let bytes =
-            std::fs::read(&source).with_context(|| format!("reading {}", source.display()))?;
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).with_context(|| format!("parsing {name}"))?;
-        let mut normalized = serde_json::to_vec_pretty(&value)?;
-        normalized.push(b'\n');
-        let destination = section.join(name);
-        if args.dry_run {
-            if !file_has_bytes(&destination, &normalized) {
-                changed.push(name.to_owned());
+
+    let mut changed = 0usize;
+    let mut missing_required = false;
+    if let Some(url) = &args.url {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .context("building HTTP client")?;
+        let sections: Vec<&str> = if args.archive {
+            vec!["repo", "archive"]
+        } else {
+            vec!["repo"]
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let temporary =
+            std::env::temp_dir().join(format!("fdroid-btlog-{}-{nanos}", std::process::id()));
+        let cache = std::env::temp_dir().join(format!(
+            "fdroid-btlog-cache-{}",
+            sha256_hex(log.display().to_string().as_bytes())
+        ));
+        for section in sections {
+            let section_temporary = temporary.join(section);
+            let section_log = log.join(section);
+            let downloaded = fetch_btlog_section(
+                &client,
+                url,
+                section,
+                &section_temporary,
+                &section_log,
+                &cache.join(section),
+            )
+            .await?;
+            if downloaded {
+                changed += log_btlog_section(&section_temporary, log, section, args.dry_run)?;
+            } else if section == "repo" && !section_log.join("index-v2.json").is_file() {
+                missing_required = true;
             }
-        } else if write_if_changed(&destination, &normalized)? {
-            changed.push(name.to_owned());
         }
-    }
-    for name in ["index-v1.jar", "entry.jar"] {
-        let source = args.repo.join(name);
-        if !source.is_file() {
-            continue;
+        let _ = std::fs::remove_dir_all(&temporary);
+    } else {
+        if !args.repo.is_dir() {
+            bail!(
+                "repository directory {} does not exist",
+                args.repo.display()
+            );
         }
-        let normalized = normalize_jar(&source)?;
-        let destination = section.join(name);
-        if args.dry_run {
-            if !file_has_bytes(&destination, &normalized) {
-                changed.push(name.to_owned());
+        if !args.repo.join("index-v2.json").is_file() {
+            bail!(
+                "{} is missing index-v2.json; run update first",
+                args.repo.display()
+            );
+        }
+        changed += log_btlog_section(&args.repo, log, "repo", args.dry_run)?;
+        if args.archive
+            && let Some(parent) = args.repo.parent()
+        {
+            let archive = parent.join("archive");
+            if archive.is_dir() {
+                changed += log_btlog_section(&archive, log, "archive", args.dry_run)?;
             }
-        } else if write_if_changed(&destination, &normalized)? {
-            changed.push(name.to_owned());
         }
-    }
-    let filesystem_log = filesystem_log(&args.repo)?;
-    let mut bytes = serde_json::to_vec_pretty(&filesystem_log)?;
-    bytes.push(b'\n');
-    let destination = section.join("filesystemlog.json");
-    if args.dry_run {
-        if !file_has_bytes(&destination, &bytes) {
-            changed.push("filesystemlog.json".to_owned());
-        }
-    } else if write_if_changed(&destination, &bytes)? {
-        changed.push("filesystemlog.json".to_owned());
     }
 
     if args.dry_run {
         println!(
-            "btlog dry-run: {} file(s) would change in {}",
-            changed.len(),
+            "btlog dry-run: {changed} file(s) would change in {}",
             log.display()
         );
         return Ok(());
     }
-    if changed.is_empty() && !initial {
+    eprintln!(
+        "DEBUG btlog changed={changed} initial={initial} log={}",
+        log.display()
+    );
+    if changed == 0 && !initial {
+        if missing_required {
+            bail!("remote repository has no index-v2.json");
+        }
         println!("btlog: no changes in {}", log.display());
         return Ok(());
     }
@@ -4545,11 +4559,144 @@ fn btlog(args: BtlogArgs) -> Result<()> {
     let commit = git_output_in(log, &args.git, &["rev-parse", "--short", "HEAD"])
         .unwrap_or_else(|| "?".to_owned());
     println!(
-        "btlog: committed {} file(s) to {} ({commit})",
-        changed.len(),
+        "btlog: committed {changed} file(s) to {} ({commit})",
         log.display()
     );
     Ok(())
+}
+
+async fn fetch_btlog_section(
+    client: &reqwest::Client,
+    base: &str,
+    section: &str,
+    temporary: &Path,
+    section_log: &Path,
+    cache: &Path,
+) -> Result<bool> {
+    std::fs::create_dir_all(temporary)?;
+    std::fs::create_dir_all(section_log)?;
+    std::fs::create_dir_all(cache)?;
+    let mut downloaded = false;
+    for name in ["index-v2.json", "index-v1.json", "entry.json", "entry.jar"] {
+        let url = format!("{}/{section}/{name}", base.trim_end_matches('/'));
+        let head = client
+            .head(&url)
+            .send()
+            .await
+            .with_context(|| format!("HEAD {url}"))?;
+        if head.status() == reqwest::StatusCode::NOT_FOUND {
+            continue;
+        }
+        if !head.status().is_success() {
+            bail!("HTTP {} for {url}", head.status());
+        }
+        let etag = head
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let headers_path = section_log.join(format!("{name}.HTTP-headers.json"));
+        let cached_etag = std::fs::read(&headers_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|value| {
+                value
+                    .get("ETag")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+        let cached = cache.join(name);
+        if etag.is_some() && etag == cached_etag && cached.is_file() {
+            std::fs::copy(&cached, temporary.join(name))?;
+            continue;
+        }
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        if !response.status().is_success() {
+            bail!("HTTP {} for {url}", response.status());
+        }
+        let mut headers = serde_json::Map::new();
+        for (key, value) in response.headers() {
+            if let Ok(value) = value.to_str() {
+                let key = if key == reqwest::header::ETAG {
+                    "ETag".to_owned()
+                } else {
+                    key.to_string()
+                };
+                headers.insert(key, serde_json::Value::String(value.to_owned()));
+            }
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .with_context(|| format!("reading {url}"))?;
+        std::fs::write(temporary.join(name), &bytes)?;
+        std::fs::write(&cached, &bytes)?;
+        let mut header_bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(headers))?;
+        header_bytes.push(b'\n');
+        write_if_changed(&headers_path, &header_bytes)?;
+        downloaded = true;
+    }
+    Ok(downloaded)
+}
+
+fn log_btlog_section(
+    source: &Path,
+    log: &Path,
+    section_name: &str,
+    dry_run: bool,
+) -> Result<usize> {
+    let section = log.join(section_name);
+    let mut changed = Vec::new();
+    for name in ["index-v2.json", "index-v1.json", "entry.json"] {
+        let file = source.join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).with_context(|| format!("parsing {name}"))?;
+        let mut normalized = serde_json::to_vec_pretty(&value)?;
+        normalized.push(b'\n');
+        let destination = section.join(name);
+        if dry_run {
+            if !file_has_bytes(&destination, &normalized) {
+                changed.push(name.to_owned());
+            }
+        } else if write_if_changed(&destination, &normalized)? {
+            changed.push(name.to_owned());
+        }
+    }
+    for name in ["index-v1.jar", "entry.jar"] {
+        let file = source.join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let normalized = normalize_jar(&file)?;
+        let destination = section.join(name);
+        if dry_run {
+            if !file_has_bytes(&destination, &normalized) {
+                changed.push(name.to_owned());
+            }
+        } else if write_if_changed(&destination, &normalized)? {
+            changed.push(name.to_owned());
+        }
+    }
+    let filesystem_log = filesystem_log(source)?;
+    let mut bytes = serde_json::to_vec_pretty(&filesystem_log)?;
+    bytes.push(b'\n');
+    let destination = section.join("filesystemlog.json");
+    if dry_run {
+        if !file_has_bytes(&destination, &bytes) {
+            changed.push("filesystemlog.json".to_owned());
+        }
+    } else if write_if_changed(&destination, &bytes)? {
+        changed.push("filesystemlog.json".to_owned());
+    }
+    Ok(changed.len())
 }
 
 fn run_git(git: &Path, directory: &Path, args: &[&str]) -> Result<()> {
