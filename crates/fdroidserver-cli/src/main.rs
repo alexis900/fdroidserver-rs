@@ -1538,64 +1538,154 @@ fn apk_has_v1_signature(bytes: &[u8]) -> bool {
     false
 }
 
-fn add_v1_signatures(signed: &[u8], unsigned: &[u8]) -> Result<Vec<u8>> {
-    use std::io::{Read as _, Write as _};
-    let mut signature_entries = Vec::new();
-    {
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(signed))?;
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index)?;
-            let name = entry.name()?.into_owned();
-            let upper = name.to_ascii_uppercase();
-            if upper == "META-INF/MANIFEST.MF"
-                || (upper.starts_with("META-INF/")
-                    && (upper.ends_with(".SF")
-                        || upper.ends_with(".RSA")
-                        || upper.ends_with(".DSA")
-                        || upper.ends_with(".EC")))
-            {
-                let mut data = Vec::new();
-                entry.read_to_end(&mut data)?;
-                signature_entries.push((name, data));
-            }
-        }
-    }
-    if signature_entries.is_empty() {
-        return Ok(unsigned.to_vec());
-    }
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(unsigned))?;
-    let mut output = std::io::Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut output);
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index)?;
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry.name()?.into_owned();
-            let mut data = Vec::new();
-            entry.read_to_end(&mut data)?;
-            writer.start_file(
-                name,
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated),
-            )?;
-            writer.write_all(&data)?;
-        }
-        for (name, data) in signature_entries {
-            writer.start_file(
-                name,
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated),
-            )?;
-            writer.write_all(&data)?;
-        }
-        writer.finish()?;
-    }
-    Ok(output.into_inner())
+fn is_signature_entry(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper == "META-INF/MANIFEST.MF"
+        || (upper.starts_with("META-INF/")
+            && (upper.ends_with(".SF")
+                || upper.ends_with(".RSA")
+                || upper.ends_with(".DSA")
+                || upper.ends_with(".EC")))
 }
 
-fn apk_signing_block(bytes: &[u8]) -> Option<Vec<u8>> {
+struct CentralEntry {
+    raw: Vec<u8>,
+    name: String,
+    offset: usize,
+    compressed_size: usize,
+    flags: u16,
+}
+
+fn central_entries(bytes: &[u8]) -> Result<(Vec<CentralEntry>, usize, usize, usize)> {
+    let eocd = find_eocd_bytes(bytes).context("APK has no EOCD")?;
+    let cd_offset = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let cd_size = u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+    if cd_offset > bytes.len() || cd_offset + cd_size > bytes.len() {
+        bail!("invalid central directory");
+    }
+    let mut entries = Vec::new();
+    let mut position = cd_offset;
+    while position < cd_offset + cd_size {
+        let header = bytes
+            .get(position..position + 46)
+            .context("truncated central directory")?;
+        if &header[..4] != b"PK\x01\x02" {
+            bail!("invalid central directory entry");
+        }
+        let flags = u16::from_le_bytes(header[8..10].try_into().unwrap());
+        let compressed_size = u32::from_le_bytes(header[20..24].try_into().unwrap()) as usize;
+        let name_len = u16::from_le_bytes(header[28..30].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(header[30..32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(header[32..34].try_into().unwrap()) as usize;
+        let offset = u32::from_le_bytes(header[42..46].try_into().unwrap()) as usize;
+        let length = 46 + name_len + extra_len + comment_len;
+        let raw = bytes
+            .get(position..position + length)
+            .context("truncated central directory entry")?
+            .to_vec();
+        let name = String::from_utf8_lossy(
+            bytes
+                .get(position + 46..position + 46 + name_len)
+                .context("truncated entry name")?,
+        )
+        .into_owned();
+        entries.push(CentralEntry {
+            raw,
+            name,
+            offset,
+            compressed_size,
+            flags,
+        });
+        position += length;
+    }
+    Ok((entries, cd_offset, cd_size, eocd))
+}
+
+fn local_entry_len(bytes: &[u8], entry: &CentralEntry) -> Result<usize> {
+    let header = bytes
+        .get(entry.offset..entry.offset + 30)
+        .context("truncated local file header")?;
+    if &header[..4] != b"PK\x03\x04" {
+        bail!("invalid local file header for {}", entry.name);
+    }
+    let name_len = u16::from_le_bytes(header[26..28].try_into().unwrap()) as usize;
+    let extra_len = u16::from_le_bytes(header[28..30].try_into().unwrap()) as usize;
+    Ok(30 + name_len + extra_len + entry.compressed_size)
+}
+
+/// Appends the v1 signature entries of `signed` to `unsigned` without
+/// recompressing or rewriting any entry, like apksigcopier's ``do_copy``.
+fn add_v1_signatures(signed: &[u8], unsigned: &[u8]) -> Result<Vec<u8>> {
+    let (signed_entries, signed_cd, _, _) = central_entries(signed)?;
+    let (unsigned_entries, unsigned_cd, _, unsigned_eocd) = central_entries(unsigned)?;
+    if unsigned_entries
+        .iter()
+        .any(|entry| is_signature_entry(&entry.name))
+    {
+        bail!("unsigned APK already contains v1 signature entries");
+    }
+    let signatures: Vec<&CentralEntry> = signed_entries
+        .iter()
+        .filter(|entry| is_signature_entry(&entry.name))
+        .collect();
+    let Some(first) = signatures.first() else {
+        return Ok(unsigned.to_vec());
+    };
+    let start = first.offset;
+    let mut expected = start;
+    for entry in &signatures {
+        if entry.offset != expected {
+            bail!("v1 signature entries are not contiguous");
+        }
+        if entry.flags & 0x08 != 0 {
+            bail!("v1 signature entries use data descriptors");
+        }
+        expected = entry.offset + local_entry_len(signed, entry)?;
+    }
+    let signed_payload_end = apk_signing_block_start(signed).unwrap_or(signed_cd);
+    if expected > signed_payload_end {
+        bail!("v1 signature entries overlap the signing block");
+    }
+    if signed
+        .get(expected..signed_payload_end)
+        .is_none_or(|padding| padding.iter().any(|byte| *byte != 0))
+    {
+        bail!("v1 signature entries are not the last entries of the signed APK");
+    }
+    if signed_entries
+        .iter()
+        .any(|entry| !is_signature_entry(&entry.name) && entry.offset >= start)
+    {
+        bail!("signed APK has payload entries after its v1 signature");
+    }
+    if unsigned_entries.len() + signatures.len() > usize::from(u16::MAX) {
+        bail!("too many ZIP entries");
+    }
+    let mut output = unsigned[..unsigned_cd].to_vec();
+    output.extend_from_slice(&signed[start..signed_payload_end]);
+    let mut directory = Vec::new();
+    for entry in &unsigned_entries {
+        directory.extend_from_slice(&entry.raw);
+    }
+    for entry in &signatures {
+        let mut raw = entry.raw.clone();
+        let offset = unsigned_cd + (entry.offset - start);
+        raw[42..46].copy_from_slice(&u32::try_from(offset)?.to_le_bytes());
+        directory.extend_from_slice(&raw);
+    }
+    let cd_offset = output.len();
+    output.extend_from_slice(&directory);
+    let mut eocd = unsigned[unsigned_eocd..].to_vec();
+    let count = u16::try_from(unsigned_entries.len() + signatures.len())?;
+    eocd[8..10].copy_from_slice(&count.to_le_bytes());
+    eocd[10..12].copy_from_slice(&count.to_le_bytes());
+    eocd[12..16].copy_from_slice(&u32::try_from(directory.len())?.to_le_bytes());
+    eocd[16..20].copy_from_slice(&u32::try_from(cd_offset)?.to_le_bytes());
+    output.extend_from_slice(&eocd);
+    Ok(output)
+}
+
+fn apk_signing_block_start(bytes: &[u8]) -> Option<usize> {
     let eocd = find_eocd_bytes(bytes)?;
     let cd_offset = u32::from_le_bytes(bytes.get(eocd + 16..eocd + 20)?.try_into().ok()?) as usize;
     if cd_offset < 32 || bytes.get(cd_offset - 16..cd_offset)? != b"APK Sig Block 42" {
@@ -1606,7 +1696,13 @@ fn apk_signing_block(bytes: &[u8]) -> Option<Vec<u8>> {
     if block_size < 24 || block_size > cd_offset - 8 {
         return None;
     }
-    let start = cd_offset - block_size - 8;
+    Some(cd_offset - block_size - 8)
+}
+
+fn apk_signing_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    let start = apk_signing_block_start(bytes)?;
+    let eocd = find_eocd_bytes(bytes)?;
+    let cd_offset = u32::from_le_bytes(bytes.get(eocd + 16..eocd + 20)?.try_into().ok()?) as usize;
     bytes.get(start..cd_offset).map(<[u8]>::to_vec)
 }
 

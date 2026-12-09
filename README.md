@@ -203,10 +203,15 @@ content and signature verify.
 
 When `unsigned/` exists, `verify` follows the upstream reproducible-build flow:
 it compares each `unsigned/<package>_<vercode>.apk` against the cached
-`tmp/<package>_<vercode>.apk` (`--reuse-remote-apk`), checks the signed APK's
-signature and identical payload entries, writes `tmp/sigcp_*`,
-`unsigned/<apk>.json`, `unsigned/<appid>.json` and `unsigned/verified.json`
-with `--output-json`, and supports `--clean-up-verified`.
+`tmp/<package>_<vercode>.apk` (`--reuse-remote-apk`), copies the v1
+`META-INF/` signature entries and the v2/v3 APK Signing Block natively without
+recompressing any entry, checks the resulting APK signature, writes
+`tmp/sigcp_*`, `unsigned/<apk>.json`, `unsigned/<appid>.json` and
+`unsigned/verified.json` with `--output-json`, and supports
+`--clean-up-verified`. The v1 transplant is verified byte-for-byte against the
+signed APK (`verify_v1_transplant_restores_the_signed_apk`); upstream 2.4.6
+cannot be compared on that fixture because `apksigcopier` rejects
+`apksigner`-generated v1 entries with `Unsupported compresslevel`.
 
 ### `fdroidserver install`
 

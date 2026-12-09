@@ -1915,3 +1915,85 @@ fn verify_reproducible_build_matches_upstream() {
         .unwrap();
     assert!(output.status.success());
 }
+
+#[test]
+fn verify_v1_transplant_restores_the_signed_apk() {
+    let (Some(apk), Some(apksigner), Some(keystore), Some(storepass), Some(alias)) = (
+        env("FDROIDSERVER_TEST_APK"),
+        env("FDROIDSERVER_APKSIGNER"),
+        env("FDROIDSERVER_TEST_KEYSTORE"),
+        env("FDROIDSERVER_TEST_STOREPASS"),
+        env("FDROIDSERVER_TEST_KEY_ALIAS"),
+    ) else {
+        eprintln!("skipping: set APK, apksigner and keystore fixtures");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let signed_path = dir.path().join("signed.apk");
+    assert!(
+        Command::new(&apksigner)
+            .args([
+                "sign",
+                "--v1-signing-enabled",
+                "true",
+                "--v2-signing-enabled",
+                "true",
+                "--v3-signing-enabled",
+                "false",
+                "--v4-signing-enabled",
+                "false",
+                "--ks",
+                &keystore,
+                "--ks-pass",
+                &format!("pass:{storepass}"),
+                "--ks-key-alias",
+                &alias,
+                "--out",
+                signed_path.to_str().unwrap(),
+            ])
+            .arg(&apk)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // The release APK is v2-signed but has no v1 signature: removing its
+    // signing block yields the "unsigned" counterpart of the v1+v2 APK.
+    let app = std::fs::read(&apk).unwrap();
+    let unsigned = strip_apk_signing_block(&app);
+    let signed = std::fs::read(&signed_path).unwrap();
+
+    let name = "io.alexis900.neolists_33.apk";
+    let root = dir.path().join("work");
+    std::fs::create_dir_all(root.join("unsigned")).unwrap();
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    std::fs::write(root.join("unsigned").join(name), &unsigned).unwrap();
+    std::fs::write(root.join("tmp").join(name), &signed).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fdroidserver"));
+    command
+        .args(["verify", "--reuse-remote-apk", "--output-json"])
+        .current_dir(&root);
+    run(&mut command, "fdroidserver-rs v1 verify");
+
+    let sigcp = root.join("tmp").join(format!("sigcp_{name}"));
+    assert_eq!(std::fs::read(&sigcp).unwrap(), signed);
+    let output = Command::new(&apksigner)
+        .args(["verify", "--verbose", "--min-sdk-version", "21"])
+        .arg(&sigcp)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("v1 scheme (JAR signing): true"), "{stdout}");
+    assert!(
+        stdout.contains("v2 scheme (APK Signature Scheme v2): true"),
+        "{stdout}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.join("unsigned").join(format!("{name}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        report.as_object().unwrap().values().next().unwrap()["verified"],
+        true
+    );
+}
