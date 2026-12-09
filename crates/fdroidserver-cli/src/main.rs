@@ -158,6 +158,16 @@ struct PublishArgs {
     key_alias: String,
     #[arg(long, default_value_t = 26)]
     min_sdk: u32,
+    #[arg(long, env = "FDROIDSERVER_HSM_MODULE")]
+    hsm_module: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_HSM_TOKEN")]
+    hsm_token: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_PIN")]
+    hsm_pin: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_KEY")]
+    hsm_key: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_CERT")]
+    hsm_cert: Option<PathBuf>,
     /// Exit non-zero when any APK fails to sign or verify.
     #[arg(long)]
     error_on_failed: bool,
@@ -232,6 +242,16 @@ struct NightlyArgs {
     key_alias: String,
     #[arg(long, default_value_t = 26)]
     min_sdk: u32,
+    #[arg(long, env = "FDROIDSERVER_HSM_MODULE")]
+    hsm_module: Option<PathBuf>,
+    #[arg(long, env = "FDROIDSERVER_HSM_TOKEN")]
+    hsm_token: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_PIN")]
+    hsm_pin: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_KEY")]
+    hsm_key: Option<String>,
+    #[arg(long, env = "FDROIDSERVER_HSM_CERT")]
+    hsm_cert: Option<PathBuf>,
     /// Build metadata without signing or writing files.
     #[arg(long)]
     dry_run: bool,
@@ -1632,15 +1652,116 @@ async fn build(args: BuildArgs) -> Result<()> {
     Ok(())
 }
 
-fn publish(args: PublishArgs) -> Result<()> {
-    let (key_pem, cert_pem) = load_signing_identity(
-        args.key.as_deref(),
-        args.cert.as_deref(),
-        args.keystore.as_deref(),
-        args.storepass.as_deref(),
-    )?;
-    let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+enum ApkSigningIdentity {
+    Pem {
+        key_pem: String,
+        cert_pem: String,
+        fingerprint: String,
+    },
+    Hsm {
+        signer: apksigner_rs::hsm::HsmSigner,
+        fingerprint: String,
+    },
+}
+
+impl ApkSigningIdentity {
+    fn fingerprint(&self) -> &str {
+        match self {
+            Self::Pem { fingerprint, .. } | Self::Hsm { fingerprint, .. } => fingerprint,
+        }
+    }
+
+    fn sign(&self, input: &Path, output: &Path, alias: &str, min_sdk: u32) -> Result<()> {
+        match self {
+            Self::Pem {
+                key_pem, cert_pem, ..
+            } => apksigner_rs::sign::sign_apk_v1_v2_v3(
+                input, output, key_pem, cert_pem, alias, min_sdk,
+            )
+            .context("signing APK in Rust"),
+            Self::Hsm { signer, .. } => apksigner_rs::sign::sign_apk_v2_v3_with_signer(
+                input,
+                output,
+                signer,
+                signer.certificate_der(),
+                min_sdk,
+            )
+            .context("signing APK with the HSM"),
+        }
+    }
+}
+
+struct IdentityOptions<'a> {
+    key: Option<&'a Path>,
+    cert: Option<&'a Path>,
+    keystore: Option<&'a Path>,
+    storepass: Option<&'a str>,
+    hsm_module: Option<&'a Path>,
+    hsm_token: Option<&'a str>,
+    hsm_pin: Option<&'a str>,
+    hsm_key: Option<&'a str>,
+    hsm_cert: Option<&'a Path>,
+}
+
+fn load_apk_identity(options: IdentityOptions<'_>) -> Result<ApkSigningIdentity> {
+    if options.key.is_some()
+        || options.cert.is_some()
+        || options.keystore.is_some()
+        || options.storepass.is_some()
+    {
+        let (key_pem, cert_pem) = load_signing_identity(
+            options.key,
+            options.cert,
+            options.keystore,
+            options.storepass,
+        )?;
+        let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        return Ok(ApkSigningIdentity::Pem {
+            key_pem,
+            cert_pem,
+            fingerprint,
+        });
+    }
+    if let (Some(module), Some(token), Some(pin), Some(key_label), Some(cert)) = (
+        options.hsm_module,
+        options.hsm_token,
+        options.hsm_pin,
+        options.hsm_key,
+        options.hsm_cert,
+    ) {
+        let cert_pem =
+            std::fs::read_to_string(cert).with_context(|| format!("reading {}", cert.display()))?;
+        let fingerprint = apksigner_rs::pkcs12::certificate_sha256(&cert_pem)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let signer = apksigner_rs::hsm::HsmSigner::open(
+            module.to_str().unwrap_or_default(),
+            token,
+            pin,
+            key_label,
+            &cert_pem,
+        )
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        return Ok(ApkSigningIdentity::Hsm {
+            signer,
+            fingerprint,
+        });
+    }
+    bail!("a PEM/PKCS#12 identity or a complete --hsm-* set is required")
+}
+
+fn publish(args: PublishArgs) -> Result<()> {
+    let identity = load_apk_identity(IdentityOptions {
+        key: args.key.as_deref(),
+        cert: args.cert.as_deref(),
+        keystore: args.keystore.as_deref(),
+        storepass: args.storepass.as_deref(),
+        hsm_module: args.hsm_module.as_deref(),
+        hsm_token: args.hsm_token.as_deref(),
+        hsm_pin: args.hsm_pin.as_deref(),
+        hsm_key: args.hsm_key.as_deref(),
+        hsm_cert: args.hsm_cert.as_deref(),
+    })?;
     std::fs::create_dir_all(&args.repo)?;
 
     let (filter_app, filter_code) = match &args.appid {
@@ -1693,7 +1814,7 @@ fn publish(args: PublishArgs) -> Result<()> {
         {
             continue;
         }
-        match publish_one(&args, &path, &info, &key_pem, &cert_pem, &fingerprint) {
+        match publish_one(&args, &path, &info, &identity) {
             Ok(target) => println!(
                 "published {} {} ({}) -> {}",
                 info.package_name,
@@ -1720,9 +1841,7 @@ fn publish_one(
     args: &PublishArgs,
     path: &Path,
     info: &fdroidserver_apk::manifest::ManifestInfo,
-    key_pem: &str,
-    cert_pem: &str,
-    fingerprint: &str,
+    identity: &ApkSigningIdentity,
 ) -> Result<PathBuf> {
     let metadata_path = args.metadata.join(format!("{}.yml", info.package_name));
     if !metadata_path.is_file() {
@@ -1758,15 +1877,9 @@ fn publish_one(
         bail!("{} already exists in {}", name, args.repo.display());
     }
     let temporary = args.repo.join(format!(".{name}.tmp"));
-    apksigner_rs::sign::sign_apk_v1_v2_v3(
-        path,
-        &temporary,
-        key_pem,
-        cert_pem,
-        &args.key_alias,
-        args.min_sdk,
-    )
-    .with_context(|| format!("signing {}", path.display()))?;
+    identity
+        .sign(path, &temporary, &args.key_alias, args.min_sdk)
+        .with_context(|| format!("signing {}", path.display()))?;
     let verified = apksigner_rs::verify_apk_signature(&temporary);
     let verified = match verified {
         Ok(signature) => signature,
@@ -1775,12 +1888,12 @@ fn publish_one(
             bail!("signed APK failed verification: {error}");
         }
     };
-    if verified.signer_sha256 != fingerprint {
+    if verified.signer_sha256 != identity.fingerprint() {
         let _ = std::fs::remove_file(&temporary);
         bail!(
             "signed APK signer {} does not match key {}",
             verified.signer_sha256,
-            fingerprint
+            identity.fingerprint()
         );
     }
     std::fs::rename(&temporary, &target)
@@ -4194,17 +4307,27 @@ fn nightly(args: NightlyArgs) -> Result<()> {
         .join(format!("{}_{}.apk", info.package_name, version_code));
     let metadata_path = args.metadata.join(format!("{}.yml", info.package_name));
 
-    let identity = if args.key.is_some()
+    let has_signing = args.key.is_some()
         || args.cert.is_some()
         || args.keystore.is_some()
         || args.storepass.is_some()
-    {
-        Some(load_signing_identity(
-            args.key.as_deref(),
-            args.cert.as_deref(),
-            args.keystore.as_deref(),
-            args.storepass.as_deref(),
-        )?)
+        || args.hsm_module.is_some()
+        || args.hsm_token.is_some()
+        || args.hsm_pin.is_some()
+        || args.hsm_key.is_some()
+        || args.hsm_cert.is_some();
+    let identity = if has_signing {
+        Some(load_apk_identity(IdentityOptions {
+            key: args.key.as_deref(),
+            cert: args.cert.as_deref(),
+            keystore: args.keystore.as_deref(),
+            storepass: args.storepass.as_deref(),
+            hsm_module: args.hsm_module.as_deref(),
+            hsm_token: args.hsm_token.as_deref(),
+            hsm_pin: args.hsm_pin.as_deref(),
+            hsm_key: args.hsm_key.as_deref(),
+            hsm_cert: args.hsm_cert.as_deref(),
+        })?)
     } else {
         None
     };
@@ -4355,19 +4478,11 @@ fn nightly(args: NightlyArgs) -> Result<()> {
     std::fs::create_dir_all(&args.repo)?;
     std::fs::create_dir_all(&args.metadata)?;
     let stored = match &identity {
-        Some((key_pem, cert_pem)) => {
-            let fingerprint = apksigner_rs::pkcs12::certificate_sha256(cert_pem)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        Some(identity) => {
             let temporary = args.repo.join(format!(".{}.tmp", version_code));
-            apksigner_rs::sign::sign_apk_v1_v2_v3(
-                &args.apk,
-                &temporary,
-                key_pem,
-                cert_pem,
-                &args.key_alias,
-                args.min_sdk,
-            )
-            .with_context(|| format!("signing {}", args.apk.display()))?;
+            identity
+                .sign(&args.apk, &temporary, &args.key_alias, args.min_sdk)
+                .with_context(|| format!("signing {}", args.apk.display()))?;
             let signature = match apksigner_rs::verify_apk_signature(&temporary) {
                 Ok(signature) => signature,
                 Err(error) => {
@@ -4375,11 +4490,12 @@ fn nightly(args: NightlyArgs) -> Result<()> {
                     bail!("signed nightly APK failed verification: {error}");
                 }
             };
-            if signature.signer_sha256 != fingerprint {
+            if signature.signer_sha256 != identity.fingerprint() {
                 let _ = std::fs::remove_file(&temporary);
                 bail!(
-                    "nightly signer {} does not match certificate {fingerprint}",
-                    signature.signer_sha256
+                    "nightly signer {} does not match certificate {}",
+                    signature.signer_sha256,
+                    identity.fingerprint()
                 );
             }
             std::fs::rename(&temporary, &destination)

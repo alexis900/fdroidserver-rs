@@ -122,12 +122,16 @@ fdroidserver publish --unsigned unsigned --repo repo \
   --keystore repo-signing.p12 --storepass "$STOREPASS" --key-alias repo
 ```
 
-A PEM pair (`--key`/`--cert`) is also accepted. Each APK is parsed natively, its
-package must exist in `metadata/`, and `Builds` must contain the matching
-`versionCode`. The signed APK is verified in Rust (v1/v2/v3) and its signer
-SHA-256 must equal the configured certificate before it is moved. An optional
-`<name>_src.tar.gz` is copied next to the APK. `APPID` or `APPID:VERCODE`
-filters the batch, and `--error-on-failed` makes any failure exit non-zero.
+A PEM pair (`--key`/`--cert`) is also accepted, or a PKCS#11 token through
+`--hsm-module`, `--hsm-token`, `--hsm-pin`, `--hsm-key` and `--hsm-cert`
+(RSA or ECDSA P-256). PEM/PKCS#12 takes precedence when both are configured.
+
+Each APK is parsed natively, its package must exist in `metadata/`, and
+`Builds` must contain the matching `versionCode`. The signed APK is verified in
+Rust (v1/v2/v3 or HSM v2/v3) and its signer SHA-256 must equal the configured
+certificate before it is moved. An optional `<name>_src.tar.gz` is copied next
+to the APK. `APPID` or `APPID:VERCODE` filters the batch, and
+`--error-on-failed` makes any failure exit non-zero.
 
 ### `fdroidserver install`
 
@@ -245,7 +249,7 @@ Publishes a signed APK as a nightly build:
 - parses the APK natively for package and version name;
 - assigns `--version-code` (default UTC `YYYYMMDDHH`) and refuses to go
   backwards or reuse the current `CurrentVersionCode`;
-- re-signs with the repository key (PKCS#12 or PEM) to
+- re-signs with the repository key (PKCS#12, PEM or PKCS#11 HSM RSA/ECDSA) to
   `repo/<package>_<versionCode>.apk`, or copies the APK unchanged with a warning
   when no key is supplied;
 - writes or updates `metadata/<package>.yml` with `Categories` including
@@ -471,11 +475,11 @@ All variables use the `FDROIDSERVER_` prefix:
 | `FDROIDSERVER_REPO_KEY_ALIAS` | signer, signindex, publish | key alias |
 | `FDROIDSERVER_REPO_KEY` | signer, signindex, publish | PKCS#8 PEM private key (Rust signing) |
 | `FDROIDSERVER_REPO_CERT` | signer, signindex, publish | PEM certificate (Rust signing) |
-| `FDROIDSERVER_HSM_MODULE` | signer, signindex, signapk | PKCS#11 module (.so) |
-| `FDROIDSERVER_HSM_TOKEN` | signer, signindex, signapk | token label |
-| `FDROIDSERVER_HSM_PIN` | signer, signindex, signapk | user PIN |
-| `FDROIDSERVER_HSM_KEY` | signer, signindex, signapk | private key label |
-| `FDROIDSERVER_HSM_CERT` | signer, signindex, signapk | certificate PEM |
+| `FDROIDSERVER_HSM_MODULE` | signer, signindex, signapk, publish, nightly | PKCS#11 module (.so) |
+| `FDROIDSERVER_HSM_TOKEN` | signer, signindex, signapk, publish, nightly | token label |
+| `FDROIDSERVER_HSM_PIN` | signer, signindex, signapk, publish, nightly | user PIN |
+| `FDROIDSERVER_HSM_KEY` | signer, signindex, signapk, publish, nightly | private key label |
+| `FDROIDSERVER_HSM_CERT` | signer, signindex, signapk, publish, nightly | certificate PEM |
 | `FDROIDSERVER_ADB_SERVER` | install | ADB server address |
 | `FDROIDSERVER_MIRROR_TIMEOUT` | deploy, server | mirror probe timeout in seconds |
 | `FDROIDSERVER_GIT` | checkupdates | git binary for `Tags` mode |
@@ -558,7 +562,7 @@ cargo test --workspace
 | `entry.jar` JAR v1 signing in Rust (PEM, RSA) | Implemented via `apksigner-rs` |
 | APK v1 signing in Rust | Implemented via `apksigner-rs` |
 | ECDSA/DSA verification in Rust | Implemented via `apksigner-rs` |
-| HSM/PKCS#11 signing in Rust (JAR + APK, RSA + ECDSA P-256) | Implemented and tested with SoftHSM |
+| HSM/PKCS#11 signing in Rust (JAR + APK, RSA + ECDSA P-256, `signapk`/`publish`/`nightly`) | Implemented and tested with SoftHSM |
 | Full fdroidserver CLI parity | Pending |
 | 100% Rust runtime | In progress ([#1](https://github.com/alexis900/fdroidserver-rs/issues/1)); manifest, PKCS#12 and APK signing/verification are native |
 | Rust-native adb client | Implemented |
